@@ -71,6 +71,19 @@ Accept: audio/wav
   "stream": false
 }
 
+### Quality preset, buffered (audiobook-style chapter)
+POST {{baseUrl}}/v1/tts/synthesize
+Content-Type: application/json
+Accept: audio/wav
+
+{
+  "input": ".",
+  "voice": "nova_chunk_3",
+  "preset": "quality",
+  "language": "it",
+  "stream": false
+}
+
 ###############################################################################
 # Synthesis with an explicit preset
 #
