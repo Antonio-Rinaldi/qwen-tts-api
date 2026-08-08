@@ -53,9 +53,30 @@ twelve chunks):
 | 89 s | ~107 s | ~165 s |
 | 598 s | ~720 s | **~13 minutes** |
 
-Nothing else in the pipeline comes close to mattering this much. Sampling
-temperature, `top_p`, chunk size and the model cache were all measured and none
-of them moves the result more than a few percent.
+### Proved on the same recording
+
+`gold` trimmed to ten seconds — same voice, same speaker, same session, just less
+of it — against a 900-character paragraph, the size a consumer really sends:
+
+| reference | chunks | audio out | wall | ratio |
+|---|---|---|---|---|
+| `gold`, 89 s | 4 | 43.9 s | 66.9 s | 1.52× |
+| `gold`, 89 s | 1 | 39.2 s | 41.3 s | 1.05× |
+| the same 10 s of it | 4 | 57.0 s | 51.7 s | **0.91×** |
+| the same 10 s of it | 1 | 72.8 s | 65.0 s | **0.89×** |
+
+Trimming the reference is what takes synthesis **below realtime**. Nothing was
+quantised and no model was changed; ten seconds were selected out of ninety.
+
+Fewer, larger chunks help too — 1.52× to 1.05× for the untrimmed voice — because
+the reference cost is paid per chunk. The two levers multiply.
+
+One caveat visible in that table: the audio produced for the *same* paragraph
+ranges from 39 s to 73 s. The model's output length is unstable, which is its own
+problem and the reason these numbers are ratios rather than absolutes.
+
+Nothing else measured comes close. Sampling temperature, `top_p` and the model
+cache were all tested and none of them moves the result more than a few percent.
 
 ---
 
@@ -136,14 +157,20 @@ across 0.8 / 0.6 / 0.4 / 0.2, the audio length was unchanged.
 ```bash
 # Select ten seconds you like from a longer recording, then clean it.
 ffmpeg -y -i input.wav -ss 00:00:12 -t 10 \
-  -af "aformat=channel_layouts=mono,aresample=24000:resampler=soxr,highpass=f=80,lowpass=f=8000,afftdn=nf=-23,acompressor=threshold=-21dB:ratio=2.5:attack=4:release=60:makeup=2,silenceremove=start_periods=1:start_silence=0.05:start_threshold=-50dB,areverse,silenceremove=start_periods=1:start_silence=0.05:start_threshold=-50dB,areverse" \
+  -af "aformat=channel_layouts=mono,highpass=f=80,lowpass=f=8000,afftdn=nf=-23,acompressor=threshold=-21dB:ratio=2.5:attack=4:release=60:makeup=2,silenceremove=start_periods=1:start_silence=0.05:start_threshold=-50dB,areverse,silenceremove=start_periods=1:start_silence=0.05:start_threshold=-50dB,areverse" \
   -ar 24000 -ac 1 -sample_fmt s16 reference.wav
 ```
 
-What the filters do, in order: force mono; resample to 24 kHz with a good
-resampler; drop rumble below 80 Hz and hiss above 8 kHz; denoise; even out the
-level; then trim leading and trailing silence (the `areverse` pair is how you trim
-the tail with the same filter that trims the head).
+What the filters do, in order: force mono; drop rumble below 80 Hz and hiss above
+8 kHz; denoise; even out the level; then trim leading and trailing silence (the
+`areverse` pair is how you trim the tail with the filter that only trims heads).
+`-ar 24000` does the resampling.
+
+There is deliberately no `resampler=soxr` here. It reads well in a recipe and it
+fails on any ffmpeg built without `libsoxr` — including Homebrew's, where the whole
+command dies with `Conversion failed!` and an empty output file. ffmpeg's built-in
+resampler is entirely adequate going from 48 kHz to 24 kHz. Verified: the command
+above produces exactly 10.00 s, 24 kHz, 1 channel.
 
 Then check it before you register it:
 
