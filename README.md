@@ -527,17 +527,16 @@ This is documentation + minimal enforcement, not a compliance guarantee.
 }
 ```
 
-For Qwen-style voice cloning, use short, clean reference audio: 3–10 seconds
-(best around ~10 s selected from a longer 30 s+ recording), WAV format, mono,
-≥ 16 kHz (24 kHz is a solid default). `ref_text` MUST be the exact
-transcript of the chosen clip — alignment strongly improves cloning
-stability. A pre-cleaning recipe:
+**Reference audio: 8–12 seconds, mono, 24 kHz, one speaker, exact transcript.**
+Not a style preference — the reference is re-encoded on **every generation call**,
+once per chunk, so its length is the dominant term in how long a request takes.
+Measured: a 10-second reference synthesises *faster than realtime* (0.98×), an
+89-second one at 2.05×, a ten-minute one at 6.31×. A long reference also makes the
+model over-generate, producing more speech than the text contains.
 
-```bash
-ffmpeg -y -i input.wav \
-  -af "aformat=channel_layouts=mono,aresample=24000:resampler=soxr,highpass=f=80,lowpass=f=8000,afftdn=nf=-23,acompressor=threshold=-21dB:ratio=2.5:attack=4:release=60:makeup=2" \
-  -ar 24000 -sample_fmt s16 ref_audio.wav
-```
+Full rules with the measurements behind each of them, the `ffmpeg` selection and
+cleaning recipe, and a script that audits the voices already in the store:
+[`docs/voice-reference-guide.md`](docs/voice-reference-guide.md).
 
 ## Performance baseline
 
