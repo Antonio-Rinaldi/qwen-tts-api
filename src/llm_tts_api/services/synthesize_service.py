@@ -42,6 +42,11 @@ from llm_tts_api.errors import (
 )
 from llm_tts_api.observability import current_request_id
 from llm_tts_api.schemas.synthesis import SynthesizeRequest
+from llm_tts_api.services.audio_encoding import (
+    SUPPORTED_FORMATS,
+    encode_audio,
+    media_type_for,
+)
 from llm_tts_api.services.audio_postprocessing import normalize_wav_rms
 from llm_tts_api.services.presets.config import PresetPostprocess, PresetRegistry
 from llm_tts_api.services.text_preprocessing import (
@@ -70,10 +75,13 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
-# S-028 — Pipeline-supported response formats. Rich path is still wav-only
-# until S-033 extends format support; a preset asking for flac/wav24 is
-# soft-ignored and surfaced via ``X-Preset-Ignored-Knobs``.
-_PIPELINE_SUPPORTED_FORMATS: Final[frozenset[str]] = frozenset({"wav"})
+# Every format the encoder can produce. A preset asking for one of these is
+# honoured, so it must not be reported in ``X-Preset-Ignored-Knobs`` — a knob
+# listed as ignored while being obeyed is worse than either alone.
+_PIPELINE_SUPPORTED_FORMATS: Final[frozenset[str]] = frozenset(SUPPORTED_FORMATS)
+
+#: The schema default. A request carrying this cannot prove it was deliberate.
+_DEFAULT_RESPONSE_FORMAT: Final[str] = "wav"
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,16 +218,15 @@ def resolve_preset(
     number_lang = _pick("number_lang", request.number_lang, defaults.number_lang)
     voice = _pick("voice", request.voice, defaults.voice)
 
-    # ``response_format`` on the rich request is currently ``Literal["wav"]``
-    # with default ``"wav"`` — we cannot distinguish operator-explicit
-    # ``"wav"`` from the Pydantic default, so the preset's ``response_format``
-    # is the source of truth when set. Soft-ignore preset formats the rich
-    # pipeline does not yet support (S-033 extends this set).
-    resolved_format = (
-        defaults.response_format
-        if defaults.response_format is not None
-        else request.response_format
-    )
+    # An explicit request field beats a preset pin (FR-PR-08). ``wav`` is the
+    # schema default, so it is the one value a request cannot prove it meant —
+    # there the preset wins. Any other value was typed on purpose.
+    if request.response_format != _DEFAULT_RESPONSE_FORMAT:
+        resolved_format = _pick(
+            "response_format", request.response_format, defaults.response_format
+        ) or request.response_format
+    else:
+        resolved_format = defaults.response_format or request.response_format
     if resolved_format not in _PIPELINE_SUPPORTED_FORMATS:
         ignored.append("response_format")
 
@@ -626,6 +633,16 @@ async def synthesize_core(
         if not chunks:
             raise invalid_request("input is required", param="input")
 
+        if payload.stream and effective.response_format != "wav":
+            # The stream emits WAV frames as they are synthesised; a container
+            # that is written once at the end, like FLAC, has nowhere to go in
+            # an unframed body. Refused rather than silently downgraded.
+            raise invalid_request(
+                f"response_format {effective.response_format!r} cannot be streamed; "
+                "request stream=false or response_format='wav'",
+                param="response_format",
+            )
+
         if payload.stream:
             queue_sem: asyncio.Semaphore = request.app.state.queue_semaphore
             if queue_sem.locked():
@@ -690,7 +707,11 @@ async def synthesize_core(
             duration_ms=duration_ms,
         )
         headers.update(preset_headers)
-        return Response(content=merged, media_type="audio/wav", headers=headers)
+        return Response(
+            content=encode_audio(merged, effective.response_format),
+            media_type=media_type_for(effective.response_format),
+            headers=headers,
+        )
 
     except OpenAIHTTPException:
         raise

@@ -17,6 +17,12 @@ from starlette.background import BackgroundTask
 from llm_tts_api.config import Settings, VoiceConfig
 from llm_tts_api.errors import OpenAIHTTPException, internal_error, invalid_request, queue_full
 from llm_tts_api.schemas.speech import SpeechRequest
+from llm_tts_api.services.audio_encoding import (
+    SUPPORTED_FORMATS,
+    encode_audio,
+    media_type_for,
+    suffix_for,
+)
 from llm_tts_api.services.audio_postprocessing import normalize_wav_rms
 from llm_tts_api.services.model_registry import ModelRegistry
 from llm_tts_api.services.text_preprocessing import (
@@ -165,9 +171,9 @@ class SpeechRequestResolver:
     def _resolve_response_format(response_format: str | None) -> str:
         """Validate and normalize requested audio response format."""
         normalized_format = (response_format or "wav").lower()
-        if normalized_format != "wav":
+        if normalized_format not in SUPPORTED_FORMATS:
             raise invalid_request(
-                "Only 'wav' response_format is currently supported",
+                f"response_format must be one of {sorted(SUPPORTED_FORMATS)}",
                 param="response_format",
             )
         return normalized_format
@@ -266,18 +272,32 @@ class SpeechResponseFactory:
         with suppress(OSError):
             os.remove(path)
 
-    def build(self, wav_bytes: bytes, stream: bool) -> FileResponse | StreamingResponse:
-        """Create either a streamed response or a temp-file-backed response."""
-        if stream:
-            return StreamingResponse(io.BytesIO(wav_bytes), media_type="audio/wav")
+    def build(
+        self,
+        wav_bytes: bytes,
+        stream: bool,
+        response_format: str = "wav",
+    ) -> FileResponse | StreamingResponse:
+        """Encode to the requested format and wrap it in a response.
 
-        fd, out_path = tempfile.mkstemp(suffix=".wav")
+        The media type and the suffix come from the encoder rather than from
+        here: spelling ``audio/wav`` out at each response site is how a FLAC
+        request came back labelled as a WAV.
+        """
+        payload = encode_audio(wav_bytes, response_format)
+        media_type = media_type_for(response_format)
+        suffix = suffix_for(response_format)
+
+        if stream:
+            return StreamingResponse(io.BytesIO(payload), media_type=media_type)
+
+        fd, out_path = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
-        Path(out_path).write_bytes(wav_bytes)
+        Path(out_path).write_bytes(payload)
         return FileResponse(
             out_path,
-            media_type="audio/wav",
-            filename="speech.wav",
+            media_type=media_type,
+            filename=f"speech{suffix}",
             background=BackgroundTask(self.cleanup_temp_file, out_path),
         )
 
@@ -328,7 +348,9 @@ class TTSService:
 
         try:
             merged_wav = await self._synthesizer.generate(resolved)
-            return self._response_factory.build(merged_wav, stream)
+            return self._response_factory.build(
+                merged_wav, stream, resolved.response_format
+            )
         except OpenAIHTTPException:
             raise
         except Exception as exc:  # pragma: no cover

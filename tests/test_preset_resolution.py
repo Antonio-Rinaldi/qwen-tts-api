@@ -127,8 +127,9 @@ def test_uat_pr_02_named_preset_quality_pulls_flac_into_effective_config() -> No
     assert cfg.postprocess is not None
     assert cfg.postprocess.rms_normalize is True
     assert cfg.postprocess.silence_trim is True
-    # Pipeline still wav-only until S-033 → flac is soft-ignored.
-    assert "response_format" in cfg.ignored_knobs
+    # The pipeline produces FLAC now, so the knob is honoured — and a knob that
+    # is obeyed must not also be reported as ignored.
+    assert "response_format" not in cfg.ignored_knobs
 
 
 # ---------------------------------------------------------------------------
@@ -235,7 +236,14 @@ def test_uat_pr_04_x_preset_effective_header_carries_resolved_value(
 # ---------------------------------------------------------------------------
 
 
-def test_uat_pr_05_soft_ignored_format_surfaces_in_header(client: TestClient) -> None:
+def test_a_preset_asking_for_flac_gets_flac(client: TestClient) -> None:
+    """The reported bug: the quality preset asked for FLAC and got a WAV.
+
+    This replaces the soft-ignore assertion that used to live here. The header
+    mechanism stays — it is where the next unsupported knob will surface — but
+    the format is no longer one, so asserting that it IS ignored would now be
+    asserting the bug.
+    """
     _run(_seed_voice(client))
     response = client.post(
         "/v1/tts/synthesize",
@@ -247,9 +255,9 @@ def test_uat_pr_05_soft_ignored_format_surfaces_in_header(client: TestClient) ->
         },
     )
     assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("audio/flac")
     ignored = response.headers.get("x-preset-ignored-knobs")
-    assert ignored is not None
-    assert "response_format" in ignored
+    assert ignored is None or "response_format" not in ignored
 
 
 def test_uat_pr_05_no_ignored_header_when_empty(client: TestClient) -> None:

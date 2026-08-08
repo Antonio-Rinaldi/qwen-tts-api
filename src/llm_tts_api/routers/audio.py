@@ -34,6 +34,7 @@ from llm_tts_api.errors import invalid_request, raise_not_implemented
 from llm_tts_api.observability import current_request_id
 from llm_tts_api.schemas.speech import SpeechRequest
 from llm_tts_api.schemas.synthesis import SynthesizeRequest
+from llm_tts_api.services.audio_encoding import SUPPORTED_FORMATS
 from llm_tts_api.services.presets import PresetRegistry
 from llm_tts_api.services.stt_service import STTService
 from llm_tts_api.services.synthesize_service import synthesize_core
@@ -89,16 +90,17 @@ def _translate_openai_request(req: SpeechRequest, *, stream: bool) -> Synthesize
     | ``input``         | ``input``       | passed through                     |
     | ``voice``         | ``voice``       | passed through (voice-store id)    |
     | ``provider``      | ``provider``    | passed through (non-OpenAI ext)    |
-    | ``response_format``| ``response_format`` | only ``wav`` accepted          |
+    | ``response_format``| ``response_format`` | ``wav`` / ``wav24`` / ``flac`` |
     | ``normalize_db``  | ``normalize_db``| passed through (non-OpenAI ext)    |
     | (``?stream=`` qs) | ``stream``      | streaming flag                     |
     | ``instructions``  | —               | ignored (no rich equivalent yet)   |
     | ``speed``         | —               | ignored (no rich equivalent yet)   |
     | ``stream_format`` | —               | ignored (no rich equivalent yet)   |
     """
-    if req.response_format and req.response_format.lower() != "wav":
+    response_format = (req.response_format or "wav").lower()
+    if response_format not in SUPPORTED_FORMATS:
         raise invalid_request(
-            "Only 'wav' response_format is currently supported",
+            f"response_format must be one of {sorted(SUPPORTED_FORMATS)}",
             param="response_format",
         )
     return SynthesizeRequest(
@@ -106,7 +108,7 @@ def _translate_openai_request(req: SpeechRequest, *, stream: bool) -> Synthesize
         voice=req.voice,
         provider=req.provider,
         model=req.model,
-        response_format="wav",
+        response_format=response_format,  # type: ignore[arg-type]
         stream=stream,
         normalize_db=req.normalize_db,
     )
@@ -124,6 +126,8 @@ def _openai_response(inner: Response) -> Response:
         return StreamingResponse(
             inner.body_iterator,
             status_code=inner.status_code,
+            # A stream is WAV by construction: the non-wav formats are refused
+            # upstream because their container is written once, at the end.
             media_type="audio/wav",
             headers={"X-Request-ID": current_request_id()},
         )
