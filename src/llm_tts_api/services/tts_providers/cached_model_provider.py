@@ -11,20 +11,37 @@ existing provider tests that construct a provider directly continue to work.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from threading import Lock
-from typing import Any
+from typing import Any, TypeVar
 
 from llm_tts_api.errors import invalid_request
 from llm_tts_api.services.model_cache import LRUModelCache
+from llm_tts_api.services.tts_providers.mlx_thread import run_on_mlx_thread
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 
 class CachedModelProvider:
     """Shared cache/lock lifecycle for lazily-loaded provider models."""
 
     provider_name: str = ""
+
+    #: Whether this backend's models may only be used from the thread that
+    #: loaded them.
+    #:
+    #: True for anything on mlx-audio: such a model captures per-thread state
+    #: when it loads, and any other thread raises ``RuntimeError: There is no
+    #: Stream(gpu, 0) in current thread``. Synthesis arrives on whichever worker
+    #: ``anyio.to_thread`` had free and a preload arrives on the main thread, so
+    #: without this the two disagree sooner or later — measured, and not fixable
+    #: by setting the default device or stream on the calling thread.
+    #:
+    #: False for a provider that only talks to a remote server: pinning that to
+    #: one thread would serialise its requests for nothing.
+    models_are_thread_bound: bool = False
 
     def __init__(self) -> None:
         """Initialize legacy cache + per-model locks."""
@@ -95,6 +112,18 @@ class CachedModelProvider:
         """Load a model instance from the concrete provider implementation."""
         raise NotImplementedError
 
+    def _run_bound(self, work: Callable[[], _T]) -> _T:
+        """Run ``work`` where this backend's models are allowed to be touched.
+
+        The MLX thread when :attr:`models_are_thread_bound`, and right here
+        otherwise. Providers call this around generation; the base already
+        calls it around the load, so the two agree by construction rather than
+        by every provider remembering.
+        """
+        if not self.models_are_thread_bound:
+            return work()
+        return run_on_mlx_thread(work)
+
     # -- public retrieval ----------------------------------------------
 
     def _get_model(self, model_name: str) -> Any:
@@ -109,7 +138,7 @@ class CachedModelProvider:
             return self._shared_cache.get_or_load(
                 provider=self.provider_name,
                 model_id=model_name,
-                loader=lambda: self._load_model(model_name),
+                loader=lambda: self._run_bound(lambda: self._load_model(model_name)),
                 validator=lambda: self._validate_model(model_name),
                 unloader=self._unload_model,
             )
@@ -119,7 +148,7 @@ class CachedModelProvider:
         if cached_model is not None:
             return cached_model
 
-        loaded_model = self._load_model(model_name)
+        loaded_model = self._run_bound(lambda: self._load_model(model_name))
 
         with self._cache_lock:
             existing_model = self._model_cache.get(model_name)

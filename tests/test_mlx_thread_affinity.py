@@ -22,11 +22,13 @@ from typing import Any
 
 import pytest
 
+from llm_tts_api.services.tts_providers.cached_model_provider import CachedModelProvider
 from llm_tts_api.services.tts_providers.mlx_audio_provider import MLXAudioTTSProvider
 from llm_tts_api.services.tts_providers.mlx_thread import (
     run_on_mlx_thread,
     shutdown_mlx_thread,
 )
+from llm_tts_api.services.tts_providers.voxtral_provider import VoxtralTTSProvider
 
 
 @pytest.fixture(autouse=True)
@@ -90,7 +92,7 @@ def test_generation_happens_where_the_model_was_loaded() -> None:
     home = run_on_mlx_thread(threading.get_ident)
     model = _ThreadRecordingModel(home=home)
 
-    MLXAudioTTSProvider._generate(model, {"text": "hello"})
+    MLXAudioTTSProvider()._generate(model, {"text": "hello"})
 
     assert model.calls == [home]
 
@@ -102,7 +104,87 @@ def test_generation_from_a_worker_thread_still_lands_on_the_mlx_thread() -> None
 
     def call_from_worker() -> None:
         try:
-            MLXAudioTTSProvider._generate(model, {"text": "hello"})
+            MLXAudioTTSProvider()._generate(model, {"text": "hello"})
+        except BaseException as exc:  # noqa: BLE001
+            failure.append(exc)
+
+    worker = threading.Thread(target=call_from_worker)
+    worker.start()
+    worker.join()
+
+    assert not failure, f"generation escaped the MLX thread: {failure}"
+    assert model.calls == [home]
+
+
+class _RecordingProvider(CachedModelProvider):
+    """A provider whose model refuses any thread but the one that loaded it."""
+
+    provider_name = "recording"
+    models_are_thread_bound = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.load_threads: list[int] = []
+
+    def _load_model(self, model_name: str) -> Any:
+        self.load_threads.append(threading.get_ident())
+        return _ThreadRecordingModel(home=threading.get_ident())
+
+
+def test_the_base_loads_a_thread_bound_model_on_the_mlx_thread() -> None:
+    # The load is half the contract: a model loaded on a request's worker is a
+    # model the NEXT request cannot use.
+    provider = _RecordingProvider()
+
+    model = provider._get_model("m")
+
+    assert provider.load_threads == [run_on_mlx_thread(threading.get_ident)]
+    assert model.home == provider.load_threads[0]
+
+
+def test_a_provider_that_is_not_thread_bound_loads_where_it_was_called() -> None:
+    # vllm-omni talks to a remote server; pinning it to one thread would
+    # serialise requests for no reason.
+
+    class _Free(_RecordingProvider):
+        provider_name = "free"
+        models_are_thread_bound = False
+
+    provider = _Free()
+    provider._get_model("m")
+
+    assert provider.load_threads == [threading.get_ident()]
+
+
+@pytest.mark.parametrize(
+    "provider_class",
+    [MLXAudioTTSProvider, VoxtralTTSProvider],
+    ids=["mlx_audio", "voxtral"],
+)
+def test_every_mlx_backed_provider_declares_its_models_thread_bound(
+    provider_class: type[CachedModelProvider],
+) -> None:
+    # voxtral loads mlx-audio models exactly as mlx_audio does, so it is one
+    # TTS_PRELOAD_MODELS away from the identical 500.
+    assert provider_class.models_are_thread_bound is True
+
+
+@pytest.mark.parametrize(
+    "provider_class",
+    [MLXAudioTTSProvider, VoxtralTTSProvider],
+    ids=["mlx_audio", "voxtral"],
+)
+def test_generation_lands_on_the_mlx_thread_for_every_mlx_provider(
+    provider_class: type[CachedModelProvider],
+) -> None:
+    home = run_on_mlx_thread(threading.get_ident)
+    model = _ThreadRecordingModel(home=home)
+    provider = provider_class()
+    failure: list[BaseException] = []
+
+    def call_from_worker() -> None:
+        try:
+            provider._run_bound(lambda: list(model.generate(text="hello")))
         except BaseException as exc:  # noqa: BLE001
             failure.append(exc)
 

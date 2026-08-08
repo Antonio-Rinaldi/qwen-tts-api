@@ -18,6 +18,8 @@ class VoxtralTTSProvider(CachedModelProvider):
     """Voxtral provider strategy restricted to reference-audio cloning mode."""
 
     provider_name = "voxtral"
+    # Loads mlx-audio models exactly as the mlx_audio provider does.
+    models_are_thread_bound = True
     # Voxtral models are loaded through mlx-audio, so they share the
     # Apple-Silicon Metal-only constraint of the mlx_audio provider.
     supports_devices: frozenset[Device] = frozenset({"mps"})
@@ -78,6 +80,10 @@ class VoxtralTTSProvider(CachedModelProvider):
             **generation_args,
         }
 
+    def _generate(self, model: Any, kwargs: dict[str, Any]) -> list[Any]:
+        """Generate where this model is allowed to be touched."""
+        return self._run_bound(lambda: list(model.generate(**kwargs)))
+
     def synthesize_chunks(self, request: SynthesisRequest) -> list[bytes]:
         """Synthesize all chunks and return WAV payloads for concatenation."""
         model = self._get_model(request.model_name)
@@ -88,7 +94,7 @@ class VoxtralTTSProvider(CachedModelProvider):
             params = self._signature_params(model)
             for chunk in request.chunks:
                 kwargs = self._build_generate_kwargs(request, chunk, params)
-                for result in model.generate(**kwargs):
+                for result in self._generate(model, kwargs):
                     buf = io.BytesIO()
                     sf.write(buf, np.asarray(result.audio), int(result.sample_rate), format="WAV")
                     output.append(buf.getvalue())

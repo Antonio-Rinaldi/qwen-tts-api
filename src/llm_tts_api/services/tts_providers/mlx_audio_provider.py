@@ -11,7 +11,6 @@ from llm_tts_api.engine import Device
 from llm_tts_api.errors import invalid_request
 from llm_tts_api.services.tts_providers.base import SynthesisRequest
 from llm_tts_api.services.tts_providers.cached_model_provider import CachedModelProvider
-from llm_tts_api.services.tts_providers.mlx_thread import run_on_mlx_thread
 from llm_tts_api.services.tts_providers.voice_args import (
     VoiceArgsSelection,
     build_generation_args,
@@ -23,6 +22,8 @@ class MLXAudioTTSProvider(CachedModelProvider):
     """Generic mlx-audio provider supporting clone and named-voice synthesis."""
 
     provider_name = "mlx_audio"
+    # mlx-audio models capture per-thread state at load; see the base class.
+    models_are_thread_bound = True
     # mlx-audio is built on Apple's MLX runtime (Metal backend). Only Apple
     # Silicon hosts ("mps") can execute it; on CUDA/CPU the underlying load
     # would fail. Declared as a capability per FR-HW-07.
@@ -39,9 +40,7 @@ class MLXAudioTTSProvider(CachedModelProvider):
             ) from exc
 
         try:
-            # Loaded on the MLX thread because that is the only thread that may
-            # later USE it — see mlx_thread for why.
-            model = run_on_mlx_thread(lambda: mlx_audio_model.load(model_name))
+            model = mlx_audio_model.load(model_name)
         except Exception as exc:  # noqa: BLE001
             raise invalid_request(
                 f"Failed to load mlx_audio model '{model_name}': {exc}",
@@ -88,10 +87,9 @@ class MLXAudioTTSProvider(CachedModelProvider):
             available_params=params,
         )
 
-    @staticmethod
-    def _generate(model: Any, args: dict[str, Any]) -> list[Any]:
-        """Generate on the MLX thread — the only one this model may be used from."""
-        return run_on_mlx_thread(lambda: list(model.generate(**args)))
+    def _generate(self, model: Any, args: dict[str, Any]) -> list[Any]:
+        """Generate where this model is allowed to be touched."""
+        return self._run_bound(lambda: list(model.generate(**args)))
 
     def synthesize_chunks(self, request: SynthesisRequest) -> list[bytes]:
         """Synthesize all chunks and return WAV payloads."""
