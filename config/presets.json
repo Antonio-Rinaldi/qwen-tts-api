@@ -33,6 +33,22 @@
       }
     }
   },
+  "narration": {
+    "label": "Narration (long passages, fewest generation calls)",
+    "description": "For consumers that send whole paragraphs. The reference audio is re-encoded on every generation call, so chunking a long passage multiplies that cost: measured on 900 characters, four chunks run at 1.52x realtime and one chunk at 1.05x. Provider and model are left to the deployment.",
+    "defaults": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "max_sentences_per_chunk": 12,
+      "normalize_db": -20.0,
+      "response_format": "wav",
+      "postprocess": {
+        "rms_normalize": false,
+        "silence_trim": false,
+        "denoise": false
+      }
+    }
+  },
   "quality": {
     "label": "Quality (buffered audiobook chapter)",
     "description": "Higher-fidelity preset with full post-processing pipeline and FLAC output (buffered only). Pins MLX-Audio + Qwen3 to demonstrate provider/model selection.",

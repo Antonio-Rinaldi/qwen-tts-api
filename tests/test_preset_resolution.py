@@ -457,6 +457,48 @@ def test_hf2_balanced_preset_leaves_provider_and_model_unset() -> None:
     assert balanced.defaults.model is None
 
 
+def test_narration_preset_asks_for_as_few_chunks_as_possible() -> None:
+    """The long-form preset exists so a passage is ONE generation call.
+
+    Measured on a 900-character paragraph: four chunks synthesise at 1.52x
+    realtime and one chunk at 1.05x, because the reference audio is re-encoded on
+    every ``generate`` call. Chunking a long passage multiplies that cost, so the
+    preset for long-form narration asks for a chunk large enough to hold a whole
+    paragraph.
+
+    ``balanced`` cannot be the place for this: it exists to preserve the Cycle-1
+    byte-identity invariant (A-PR-1 / NFR-PT-05), and changing its chunk size
+    would break the contract it is there to keep. Hence a preset a deployment
+    opts into with ``TTS_DEFAULT_PRESET=narration``.
+    """
+    from llm_tts_api.services.presets.config import load_preset_registry
+
+    registry = load_preset_registry(Path("config/presets.json"))
+    narration = registry.get("narration")
+    assert narration is not None
+    assert narration.defaults.max_sentences_per_chunk is not None
+    assert narration.defaults.max_sentences_per_chunk >= 8
+    # WAV, because a consumer joins a long passage per speaker and a container
+    # that cannot be spliced makes that impossible.
+    assert narration.defaults.response_format == "wav"
+
+
+def test_narration_preset_leaves_the_model_to_the_deployment() -> None:
+    """It tunes chunking, not hardware.
+
+    Pinning a model would make it a second place to keep the model choice in step
+    with the host, which is what ``quality`` is for and what ``balanced``
+    deliberately is not.
+    """
+    from llm_tts_api.services.presets.config import load_preset_registry
+
+    registry = load_preset_registry(Path("config/presets.json"))
+    narration = registry.get("narration")
+    assert narration is not None
+    assert narration.defaults.provider is None
+    assert narration.defaults.model is None
+
+
 # ---------------------------------------------------------------------------
 # Fixture helpers shared with the parity case
 # ---------------------------------------------------------------------------
