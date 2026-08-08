@@ -33,9 +33,9 @@
       }
     }
   },
-  "narration": {
-    "label": "Narration (long passages, fewest generation calls)",
-    "description": "For consumers that send whole paragraphs. The reference audio is re-encoded on every generation call, so chunking a long passage multiplies that cost: measured on 900 characters, four chunks run at 1.52x realtime and one chunk at 1.05x. Provider and model are left to the deployment.",
+  "throughput": {
+    "label": "Throughput (long inputs, fewest generation calls)",
+    "description": "Trades time-to-first-byte for total throughput — the other end of the axis `fast` sits on. The reference audio is re-encoded on every generation call, so splitting a long input into chunks multiplies that cost: measured on 900 characters, four chunks run at 1.52x realtime and one chunk at 1.05x. Provider and model are left to the deployment.",
     "defaults": {
       "temperature": 0.8,
       "top_p": 0.95,

@@ -46,8 +46,9 @@ class VoiceRecord:
     top_p: float = 0.95
     max_sentences_per_chunk: int = 2
     #: How the voice SOUNDS, in prose — "gravelly and unhurried, an older man".
-    #: Not an operator's note about the recording: a caller choosing a voice for
-    #: a character matches against this, so it describes what a listener hears.
+    #: Not an operator's note about the recording: a caller picking a voice for
+    #: one of its speakers matches against this, so it describes what a listener
+    #: hears rather than how the clip was made.
     description: str = ""
     #: The same qualities as short handles, for filtering rather than reading.
     tags: tuple[str, ...] = ()

@@ -115,7 +115,7 @@ def _valid_payload() -> dict[str, object]:
 def test_shipped_presets_parse_cleanly() -> None:
     """Every built-in preset MUST parse without errors (FR-PR-01)."""
     registry = load_preset_registry(SHIPPED_PRESETS)
-    assert registry.names() == frozenset({"fast", "balanced", "narration", "quality"})
+    assert registry.names() == frozenset({"fast", "balanced", "throughput", "quality"})
 
 
 def test_extra_forbid_at_root(tmp_path: Path) -> None:

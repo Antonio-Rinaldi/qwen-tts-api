@@ -11,7 +11,7 @@ clip. It is slower and it is worse.
 
 ---
 
-## Why length is the whole story
+## Why length decides everything
 
 The reference is handed to the model on **every generation call** — once per
 chunk, not once per request. So its cost is paid over and over inside a single
@@ -44,7 +44,7 @@ again in the extra audio it provokes.
 
 ### What this does to a whole passage
 
-A paragraph of ~57 seconds of narration, chunked two sentences at a time (about
+A paragraph of ~57 seconds of speech, chunked two sentences at a time (about
 twelve chunks):
 
 | reference | reference overhead | total |
@@ -86,12 +86,12 @@ which forbids per-request knobs by design (FR-PR-10), the only way to set that i
 the preset — so there is one for it:
 
 ```bash
-TTS_DEFAULT_PRESET=narration
+TTS_DEFAULT_PRESET=throughput
 ```
 
 Measured on the same 900-character paragraph, through that endpoint:
 
-| voice | `balanced` (2 sentences/chunk) | `narration` (12) |
+| voice | `balanced` (2 sentences/chunk) | `throughput` (12) |
 |---|---|---|
 | `alloy`, 17 s reference | 37.5 s · 1.00× | 33.9 s · **0.91×** |
 | `gold`, 89 s reference | 63.1 s · 1.59× | 41.4 s · **1.06×** |
@@ -160,8 +160,8 @@ reference-conditioned TTS behaves as a family, and it is worth verifying with
 your own ears on your own clips rather than taken on faith:
 
 - **Pace carries over.** A reference read quickly produces quick speech, for every
-  passage, forever. If the voice is for a slow, heavy character, record slowly.
-- **So does emotional register.** A cheerful clip makes a cheerful narrator. A
+  input, forever. If the voice is for a slow, heavy speaker, record slowly.
+- **So does emotional register.** A cheerful clip makes a cheerful speaker. A
   neutral, level reading is the most useful default because it leaves room for the
   text to carry the emotion.
 - **So does accent and idiolect** — including regional vowels and habitual filler.
@@ -220,7 +220,7 @@ curl -X POST http://localhost:8000/v1/tts/voices \
 ```
 
 Fill in `description` and `tags` properly. They are not decoration: a consumer
-that has to choose a voice for a character reads them, and an empty description
+that has to choose a voice for a speaker reads them, and an empty description
 tells it nothing.
 
 The upload path enforces `TTS_REFAUDIO_MAX_BYTES` (10 MB by default), which a
