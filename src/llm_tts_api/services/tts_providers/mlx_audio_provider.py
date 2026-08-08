@@ -11,6 +11,7 @@ from llm_tts_api.engine import Device
 from llm_tts_api.errors import invalid_request
 from llm_tts_api.services.tts_providers.base import SynthesisRequest
 from llm_tts_api.services.tts_providers.cached_model_provider import CachedModelProvider
+from llm_tts_api.services.tts_providers.mlx_thread import run_on_mlx_thread
 from llm_tts_api.services.tts_providers.voice_args import (
     VoiceArgsSelection,
     build_generation_args,
@@ -38,7 +39,9 @@ class MLXAudioTTSProvider(CachedModelProvider):
             ) from exc
 
         try:
-            model = mlx_audio_model.load(model_name)
+            # Loaded on the MLX thread because that is the only thread that may
+            # later USE it — see mlx_thread for why.
+            model = run_on_mlx_thread(lambda: mlx_audio_model.load(model_name))
         except Exception as exc:  # noqa: BLE001
             raise invalid_request(
                 f"Failed to load mlx_audio model '{model_name}': {exc}",
@@ -85,6 +88,11 @@ class MLXAudioTTSProvider(CachedModelProvider):
             available_params=params,
         )
 
+    @staticmethod
+    def _generate(model: Any, args: dict[str, Any]) -> list[Any]:
+        """Generate on the MLX thread — the only one this model may be used from."""
+        return run_on_mlx_thread(lambda: list(model.generate(**args)))
+
     def synthesize_chunks(self, request: SynthesisRequest) -> list[bytes]:
         """Synthesize all chunks and return WAV payloads."""
         model = self._get_model(request.model_name)
@@ -99,7 +107,7 @@ class MLXAudioTTSProvider(CachedModelProvider):
             for chunk in request.chunks:
                 synthesis_args = {"text": chunk, **voice_selection.primary_args, **generation_args}
                 try:
-                    results = model.generate(**synthesis_args)
+                    results = self._generate(model, synthesis_args)
                 except AssertionError as exc:
                     if voice_selection.used_named_voice and voice_selection.clone_fallback_args:
                         fallback_args = {
@@ -107,7 +115,7 @@ class MLXAudioTTSProvider(CachedModelProvider):
                             **voice_selection.clone_fallback_args,
                             **generation_args,
                         }
-                        results = model.generate(**fallback_args)
+                        results = self._generate(model, fallback_args)
                     else:
                         raise invalid_request(str(exc), param="voice") from exc
 
