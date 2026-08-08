@@ -30,7 +30,6 @@ import pytest
 
 from llm_tts_api.config import Settings
 from llm_tts_api.errors import (
-    CONFIG_ERROR_PRESET_PROVIDER_INVALID,
     CONFIG_ERROR_PRESETS_INVALID,
     CONFIG_ERROR_PRESETS_UNSAFE_PERMISSIONS,
 )
@@ -114,9 +113,9 @@ def _valid_payload() -> dict[str, object]:
 
 
 def test_shipped_presets_parse_cleanly() -> None:
-    """The three built-in presets MUST parse without errors (FR-PR-01)."""
+    """Every built-in preset MUST parse without errors (FR-PR-01)."""
     registry = load_preset_registry(SHIPPED_PRESETS)
-    assert registry.names() == frozenset({"fast", "balanced", "quality"})
+    assert registry.names() == frozenset({"fast", "balanced", "throughput", "quality"})
 
 
 def test_extra_forbid_at_root(tmp_path: Path) -> None:
@@ -308,8 +307,17 @@ def test_uat_pr_11_invalid_presets_exits_with_code(tmp_path: Path) -> None:
     assert "presets.fast.defaults.temperature" in message
 
 
-def test_uat_pr_12_preset_pins_unknown_model(tmp_path: Path) -> None:
-    """UAT-PR-12 — preset pins a model not in any allow-list."""
+def test_a_preset_pinning_an_unlisted_model_authorises_it(tmp_path: Path) -> None:
+    """A pinned model joins its provider's allow-list instead of killing startup.
+
+    This replaces the model half of UAT-PR-12, deliberately. That criterion had
+    the server exit when a preset named a model the allow-list did not — but
+    both are the same operator's configuration, in two files, and the server
+    resolved their disagreement by refusing to boot before binding its socket,
+    naming neither the file nor the variable. The provider half of UAT-PR-12
+    still holds and is asserted below: an unknown provider has nothing to
+    authorise a model against.
+    """
     presets = tmp_path / "presets.json"
     _write_presets(
         presets,
@@ -318,17 +326,16 @@ def test_uat_pr_12_preset_pins_unknown_model(tmp_path: Path) -> None:
             "quality": {
                 "label": "Q",
                 "description": "q",
-                "defaults": {"provider": "mlx_audio", "model": "nonexistent-model"},
+                "defaults": {"provider": "mlx_audio", "model": "some-other-model"},
             },
         },
     )
     settings = _build_settings(presets, default_preset="balanced")
-    with pytest.raises(SystemExit) as exc_info:
-        _load_presets_or_exit(settings, _provider_registry_with_mlx())
-    message = str(exc_info.value.code) if exc_info.value.code is not None else ""
-    assert message.startswith(CONFIG_ERROR_PRESET_PROVIDER_INVALID)
-    assert "quality" in message
-    assert "nonexistent-model" in message
+
+    registry = _load_presets_or_exit(settings, _provider_registry_with_mlx())
+
+    assert "quality" in registry.names()
+    assert "some-other-model" in settings.tts_mlx_audio_model_allowed
 
 
 def test_uat_pr_12_preset_pins_unknown_provider(tmp_path: Path) -> None:

@@ -36,7 +36,7 @@ class SynthesizeRequest(BaseModel):
     )
     provider: str | None = Field(default=None, description="Optional provider override.")
     model: str | None = Field(default=None, description="Optional model override.")
-    response_format: Literal["wav"] = Field(default="wav")
+    response_format: Literal["wav", "wav24", "flac"] = Field(default="wav")
     stream: bool = Field(default=False, description="Wired by S-015; the S-013 handler buffers.")
     preset: str | None = Field(
         default=None,

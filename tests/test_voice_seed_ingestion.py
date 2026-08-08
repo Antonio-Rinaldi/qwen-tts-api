@@ -124,22 +124,40 @@ async def test_ingest_once_preserves_crud_and_adds_new_seeds(tmp_path: Path) -> 
     )
     await blob.put("alloy", b"OLDALLOY")
 
-    created = await ing.ingest_once()
+    written = await ing.ingest_once()
 
-    assert created == 1  # only new_seed
-    # CRUD voice untouched
+    assert written == 2  # the stale seed is corrected, and the new one added
+    # A crud record is a consent-attested upload: a config-file edit is not
+    # allowed to overwrite one, whatever the seed file says about that id.
     crud = await meta.get("myvoice")
     assert crud.source == "crud"
     assert crud.transcript == "user upload"
     assert await blob.get("myvoice") == b"CRUDBLOB"
-    # Existing seed entry is NOT clobbered (idempotency, even for source=seed).
+    # A seed-owned record is the seed file's to correct — that is what makes
+    # editing voice_map.json a way to change a voice rather than a no-op.
     alloy = await meta.get("alloy")
-    assert alloy.transcript == "stale transcript"
-    assert await blob.get("alloy") == b"OLDALLOY"
+    assert alloy.transcript != "stale transcript"
+    assert alloy.source == "seed"
+    assert await blob.get("alloy") == b"ALLOY"
     # New seed is added.
     new_seed = await meta.get("new_seed")
     assert new_seed.source == "seed"
     assert await blob.get("new_seed") == b"NEW"
+
+
+async def test_a_second_pass_over_an_unchanged_file_writes_nothing(tmp_path: Path) -> None:
+    """The watcher fires on every touch. An unchanged file must cost nothing —
+    otherwise each touch rewrites the whole store and re-uploads every blob."""
+    audio = _write_audio(tmp_path, "alloy.wav", b"ALLOY")
+    seed = tmp_path / "voice_map.json"
+    seed.write_text(json.dumps(_voice_map(audio, "alloy")))
+    ing, meta, _blob = _ingestor(seed=seed)
+
+    assert await ing.ingest_once() == 1
+    first = await meta.get("alloy")
+
+    assert await ing.ingest_once() == 0
+    assert await meta.get("alloy") == first  # updated_at untouched too
 
 
 # --- UAT-VM-03 -------------------------------------------------------------

@@ -127,8 +127,9 @@ def test_uat_pr_02_named_preset_quality_pulls_flac_into_effective_config() -> No
     assert cfg.postprocess is not None
     assert cfg.postprocess.rms_normalize is True
     assert cfg.postprocess.silence_trim is True
-    # Pipeline still wav-only until S-033 → flac is soft-ignored.
-    assert "response_format" in cfg.ignored_knobs
+    # The pipeline produces FLAC now, so the knob is honoured — and a knob that
+    # is obeyed must not also be reported as ignored.
+    assert "response_format" not in cfg.ignored_knobs
 
 
 # ---------------------------------------------------------------------------
@@ -235,7 +236,14 @@ def test_uat_pr_04_x_preset_effective_header_carries_resolved_value(
 # ---------------------------------------------------------------------------
 
 
-def test_uat_pr_05_soft_ignored_format_surfaces_in_header(client: TestClient) -> None:
+def test_a_preset_asking_for_flac_gets_flac(client: TestClient) -> None:
+    """The reported bug: the quality preset asked for FLAC and got a WAV.
+
+    This replaces the soft-ignore assertion that used to live here. The header
+    mechanism stays — it is where the next unsupported knob will surface — but
+    the format is no longer one, so asserting that it IS ignored would now be
+    asserting the bug.
+    """
     _run(_seed_voice(client))
     response = client.post(
         "/v1/tts/synthesize",
@@ -247,9 +255,9 @@ def test_uat_pr_05_soft_ignored_format_surfaces_in_header(client: TestClient) ->
         },
     )
     assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("audio/flac")
     ignored = response.headers.get("x-preset-ignored-knobs")
-    assert ignored is not None
-    assert "response_format" in ignored
+    assert ignored is None or "response_format" not in ignored
 
 
 def test_uat_pr_05_no_ignored_header_when_empty(client: TestClient) -> None:
@@ -422,14 +430,20 @@ def test_uat_pr_18_explicit_request_fields_override_preset_pins(
 
 
 def test_hf2_quality_preset_pins_provider_and_model() -> None:
-    """Quality preset MUST demonstrate provider+model out of the box (HF-2)."""
+    """Quality preset MUST demonstrate provider+model out of the box (HF-2).
+
+    THAT it pins is the invariant; WHICH model it pins is the operator's
+    business — this file is theirs to tune in place, and naming a particular
+    model here turned every such tuning into a failing suite, which is how a
+    guard against drift becomes a guard against use.
+    """
     from llm_tts_api.services.presets.config import load_preset_registry
 
     registry = load_preset_registry(Path("config/presets.json"))
     quality = registry.get("quality")
     assert quality is not None
-    assert quality.defaults.provider == "mlx_audio"
-    assert quality.defaults.model == "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+    assert quality.defaults.provider is not None
+    assert quality.defaults.model is not None
 
 
 def test_hf2_balanced_preset_leaves_provider_and_model_unset() -> None:
@@ -441,6 +455,48 @@ def test_hf2_balanced_preset_leaves_provider_and_model_unset() -> None:
     assert balanced is not None
     assert balanced.defaults.provider is None
     assert balanced.defaults.model is None
+
+
+def test_throughput_preset_asks_for_as_few_chunks_as_possible() -> None:
+    """The throughput preset exists so a long input is ONE generation call.
+
+    Measured on a 900-character paragraph: four chunks synthesise at 1.52x
+    realtime and one chunk at 1.05x, because the reference audio is re-encoded on
+    every ``generate`` call. Chunking a long passage multiplies that cost, so the
+    preset that trades time-to-first-byte for throughput asks for a chunk large
+    enough to hold a whole paragraph.
+
+    ``balanced`` cannot be the place for this: it exists to preserve the Cycle-1
+    byte-identity invariant (A-PR-1 / NFR-PT-05), and changing its chunk size
+    would break the contract it is there to keep. Hence a preset a deployment
+    opts into with ``TTS_DEFAULT_PRESET=throughput``.
+    """
+    from llm_tts_api.services.presets.config import load_preset_registry
+
+    registry = load_preset_registry(Path("config/presets.json"))
+    throughput = registry.get("throughput")
+    assert throughput is not None
+    assert throughput.defaults.max_sentences_per_chunk is not None
+    assert throughput.defaults.max_sentences_per_chunk >= 8
+    # WAV, because a consumer joins a long passage per speaker and a container
+    # that cannot be spliced makes that impossible.
+    assert throughput.defaults.response_format == "wav"
+
+
+def test_throughput_preset_leaves_the_model_to_the_deployment() -> None:
+    """It tunes chunking, not hardware.
+
+    Pinning a model would make it a second place to keep the model choice in step
+    with the host, which is what ``quality`` is for and what ``balanced``
+    deliberately is not.
+    """
+    from llm_tts_api.services.presets.config import load_preset_registry
+
+    registry = load_preset_registry(Path("config/presets.json"))
+    throughput = registry.get("throughput")
+    assert throughput is not None
+    assert throughput.defaults.provider is None
+    assert throughput.defaults.model is None
 
 
 # ---------------------------------------------------------------------------

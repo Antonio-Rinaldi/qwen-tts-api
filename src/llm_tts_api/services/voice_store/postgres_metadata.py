@@ -14,6 +14,7 @@ out-of-band migration step (FR-VS-01 acceptance: "idempotent table creation").
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
@@ -24,7 +25,14 @@ from llm_tts_api.services.voice_store.errors import (
     VoiceAlreadyExistsError,
     VoiceNotFoundError,
 )
-from llm_tts_api.services.voice_store.records import VoiceRecord, validate_voice_id
+from llm_tts_api.services.voice_store.records import (
+    VoiceRecord,
+    normalize_description,
+    normalize_tags,
+    validate_voice_id,
+)
+
+logger = logging.getLogger(__name__)
 
 _CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS voice_records (
@@ -37,16 +45,30 @@ CREATE TABLE IF NOT EXISTS voice_records (
     temperature DOUBLE PRECISION NOT NULL DEFAULT 0.8,
     top_p DOUBLE PRECISION NOT NULL DEFAULT 0.95,
     max_sentences_per_chunk INTEGER NOT NULL DEFAULT 2,
+    description TEXT NOT NULL DEFAULT '',
+    tags TEXT[] NOT NULL DEFAULT '{}',
     source TEXT NOT NULL DEFAULT 'crud',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )
 """
 
+#: Columns added after the table's first release, run on every startup.
+#:
+#: This is NOT a migration framework and must not become one. It can only add a
+#: column with a default, which is safe to re-run and safe against a database
+#: already carrying it. The first change that renames, drops, or backfills a
+#: column is the point at which Alembic gets adopted — do not extend this tuple
+#: to cover one.
+_ADDITIVE_MIGRATIONS: tuple[str, ...] = (
+    "ALTER TABLE voice_records ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE voice_records ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}'",
+)
+
 _COLUMNS = (
     "id, transcript, language, consent_acknowledged, number_lang, "
-    "target_db, temperature, top_p, max_sentences_per_chunk, source, "
-    "created_at, updated_at"
+    "target_db, temperature, top_p, max_sentences_per_chunk, "
+    "description, tags, source, created_at, updated_at"
 )
 
 
@@ -67,6 +89,8 @@ def _row_to_record(row: dict[str, Any]) -> VoiceRecord:
         temperature=float(row["temperature"]),
         top_p=float(row["top_p"]),
         max_sentences_per_chunk=int(row["max_sentences_per_chunk"]),
+        description=normalize_description(row.get("description")),
+        tags=normalize_tags(row.get("tags")),
         source=row["source"],
         created_at=created,
         updated_at=updated,
@@ -92,6 +116,18 @@ class PostgresMetadataRepository:
             async with await psycopg.AsyncConnection.connect(self._dsn) as conn:
                 async with conn.cursor() as cur:
                     await cur.execute(_CREATE_TABLE_SQL)
+                    for statement in _ADDITIVE_MIGRATIONS:
+                        try:
+                            await cur.execute(statement)
+                        except psycopg.errors.InsufficientPrivilege:
+                            # Loud and fatal on purpose: the reads that follow
+                            # name the column, so continuing would fail every
+                            # request with an error that hides this one.
+                            logger.error(
+                                "voice_store.schema_migration_denied sql=%s",
+                                statement,
+                            )
+                            raise
                 await conn.commit()
             self._initialized = True
 
@@ -131,7 +167,7 @@ class PostgresMetadataRepository:
                 try:
                     await cur.execute(
                         f"INSERT INTO voice_records ({_COLUMNS}) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                         (
                             record.id,
                             record.transcript,
@@ -142,6 +178,8 @@ class PostgresMetadataRepository:
                             record.temperature,
                             record.top_p,
                             record.max_sentences_per_chunk,
+                            record.description,
+                            list(record.tags),
                             record.source,
                             record.created_at,
                             record.updated_at,
@@ -161,7 +199,8 @@ class PostgresMetadataRepository:
                     "UPDATE voice_records SET "
                     "transcript = %s, language = %s, consent_acknowledged = %s, "
                     "number_lang = %s, target_db = %s, temperature = %s, "
-                    "top_p = %s, max_sentences_per_chunk = %s, source = %s, "
+                    "top_p = %s, max_sentences_per_chunk = %s, "
+                    "description = %s, tags = %s, source = %s, "
                     "created_at = %s, updated_at = %s "
                     "WHERE id = %s",
                     (
@@ -173,6 +212,8 @@ class PostgresMetadataRepository:
                         record.temperature,
                         record.top_p,
                         record.max_sentences_per_chunk,
+                        record.description,
+                        list(record.tags),
                         record.source,
                         record.created_at,
                         record.updated_at,

@@ -47,6 +47,8 @@ from llm_tts_api.services.voice_store import (
     VoiceMetadataRepository,
     VoiceNotFoundError,
     VoiceRecord,
+    normalize_description,
+    normalize_tags,
     validate_voice_id,
 )
 
@@ -145,6 +147,8 @@ def _record_to_response(record: VoiceRecord) -> VoiceResponse:
         temperature=record.temperature,
         top_p=record.top_p,
         max_sentences_per_chunk=record.max_sentences_per_chunk,
+        description=record.description,
+        tags=list(record.tags),
         source=record.source,
         created_at=record.created_at,
         updated_at=record.updated_at,
@@ -155,6 +159,8 @@ def _record_to_summary(record: VoiceRecord) -> VoiceSummary:
     return VoiceSummary(
         id=record.id,
         language=record.language,
+        description=record.description,
+        tags=list(record.tags),
         source=record.source,
         created_at=record.created_at,
     )
@@ -201,6 +207,8 @@ async def create_voice(
         temperature=payload.temperature,
         top_p=payload.top_p,
         max_sentences_per_chunk=payload.max_sentences_per_chunk,
+        description=normalize_description(payload.description),
+        tags=normalize_tags(payload.tags),
         source="crud",
         created_at=now,
         updated_at=now,
@@ -330,6 +338,8 @@ async def update_voice(
         temperature=payload.temperature,
         top_p=payload.top_p,
         max_sentences_per_chunk=payload.max_sentences_per_chunk,
+        description=normalize_description(payload.description),
+        tags=normalize_tags(payload.tags),
         source=existing.source,
         created_at=existing.created_at,
         updated_at=_utcnow(),

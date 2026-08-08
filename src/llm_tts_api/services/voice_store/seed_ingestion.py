@@ -25,15 +25,22 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 from llm_tts_api.services.config_watcher import ConfigWatcher
+from llm_tts_api.services.voice_store.errors import VoiceNotFoundError
 from llm_tts_api.services.voice_store.protocols import (
     VoiceBlobRepository,
     VoiceMetadataRepository,
 )
-from llm_tts_api.services.voice_store.records import VoiceRecord, validate_voice_id
+from llm_tts_api.services.voice_store.records import (
+    VoiceRecord,
+    normalize_description,
+    normalize_tags,
+    validate_voice_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +60,8 @@ class _ParsedSeedEntry:
     top_p: float
     target_db: float
     max_sentences_per_chunk: int
+    description: str
+    tags: tuple[str, ...]
 
 
 class VoiceSeedIngestor:
@@ -103,9 +112,16 @@ class VoiceSeedIngestor:
             )
             return 0
 
-        created = 0
+        written = 0
         for entry in entries:
-            if await self._metadata_repo.exists(entry.voice_id):
+            existing = await self._existing(entry.voice_id)
+            if existing is not None and existing.source != "seed":
+                # A crud record is a consent-attested upload someone made
+                # deliberately. Editing a config file must not overwrite one.
+                logger.info(
+                    "voice_seed_ingest: skipping crud-owned voice_id=%s",
+                    entry.voice_id,
+                )
                 continue
             try:
                 audio_bytes = entry.ref_audio_path.read_bytes()
@@ -120,7 +136,7 @@ class VoiceSeedIngestor:
                     entry.ref_audio_path,
                     exc,
                 )
-                return created
+                return written
             record = VoiceRecord(
                 id=entry.voice_id,
                 transcript=entry.transcript,
@@ -131,13 +147,44 @@ class VoiceSeedIngestor:
                 temperature=entry.temperature,
                 top_p=entry.top_p,
                 max_sentences_per_chunk=entry.max_sentences_per_chunk,
+                description=entry.description,
+                tags=entry.tags,
                 source="seed",
+                # A voice keeps the day it first appeared; only the edit is new.
+                created_at=existing.created_at if existing is not None else record_now(),
             )
-            await self._blob_repo.put(entry.voice_id, audio_bytes)
-            await self._metadata_repo.create(record)
-            created += 1
-            logger.info("voice_seed_ingest: created voice_id=%s", entry.voice_id)
-        return created
+            blob_changed = await self._blob_changed(entry.voice_id, audio_bytes)
+            if existing is not None and not blob_changed and _same_metadata(existing, record):
+                continue
+            if blob_changed:
+                await self._blob_repo.put(entry.voice_id, audio_bytes)
+            if existing is None:
+                await self._metadata_repo.create(record)
+                logger.info("voice_seed_ingest: created voice_id=%s", entry.voice_id)
+            else:
+                await self._metadata_repo.update(record)
+                logger.info("voice_seed_ingest: updated voice_id=%s", entry.voice_id)
+            written += 1
+        return written
+
+    async def _existing(self, voice_id: str) -> VoiceRecord | None:
+        """The stored record, or ``None`` — a missing voice is not an error here."""
+        try:
+            return await self._metadata_repo.get(voice_id)
+        except VoiceNotFoundError:
+            return None
+
+    async def _blob_changed(self, voice_id: str, audio_bytes: bytes) -> bool:
+        """Whether the reference audio on disk differs from what is stored.
+
+        Compared rather than assumed: a watcher fires on every touch of the seed
+        file, and re-uploading unchanged audio on each one is the whole cost of
+        the pass on an S3 backend.
+        """
+        try:
+            return await self._blob_repo.get(voice_id) != audio_bytes
+        except VoiceNotFoundError:
+            return True
 
     async def watch_and_ingest(self) -> None:
         """Long-running task: re-run ingestion on every seed-file change.
@@ -157,6 +204,21 @@ class VoiceSeedIngestor:
 
     async def _on_seed_changed(self) -> None:
         await self.ingest_once()
+
+
+def record_now() -> datetime:
+    """The clock the ingestor stamps records with. Overridden in tests."""
+    return datetime.now(tz=timezone.utc)
+
+
+def _same_metadata(stored: VoiceRecord, desired: VoiceRecord) -> bool:
+    """Whether a write would change anything a reader can see.
+
+    ``updated_at`` is excluded because it is the record of the write, not part
+    of it: comparing it would make every record differ from itself and turn an
+    idempotent pass into a rewrite of the whole store on every file touch.
+    """
+    return replace(stored, updated_at=desired.updated_at) == desired
 
 
 class _SeedValidationError(ValueError):
@@ -232,6 +294,10 @@ def _validate_entry(voice_id: object, body: object) -> _ParsedSeedEntry:
         top_p=float(top_p),
         target_db=float(target_db),
         max_sentences_per_chunk=max_sentences,
+        # Descriptive, not operational: normalised rather than validated, so a
+        # sloppy entry costs a tag and never the whole pass.
+        description=normalize_description(body.get("description")),
+        tags=normalize_tags(body.get("tags")),
     )
 
 

@@ -12,6 +12,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from llm_tts_api.services.voice_store.records import MAX_DESCRIPTION_LENGTH
+
 
 class VoiceCreate(BaseModel):
     """Multipart-JSON ``metadata`` part on POST /v1/tts/voices."""
@@ -27,6 +29,8 @@ class VoiceCreate(BaseModel):
     temperature: float = 0.8
     top_p: float = 0.95
     max_sentences_per_chunk: int = 2
+    description: str = Field(default="", max_length=MAX_DESCRIPTION_LENGTH)
+    tags: list[str] = Field(default_factory=list)
 
 
 class VoiceUpdate(BaseModel):
@@ -45,6 +49,8 @@ class VoiceUpdate(BaseModel):
     temperature: float = 0.8
     top_p: float = 0.95
     max_sentences_per_chunk: int = 2
+    description: str = Field(default="", max_length=MAX_DESCRIPTION_LENGTH)
+    tags: list[str] = Field(default_factory=list)
 
 
 class VoiceResponse(BaseModel):
@@ -61,18 +67,27 @@ class VoiceResponse(BaseModel):
     temperature: float
     top_p: float
     max_sentences_per_chunk: int
+    description: str
+    tags: list[str]
     source: Literal["seed", "crud"]
     created_at: datetime
     updated_at: datetime
 
 
 class VoiceSummary(BaseModel):
-    """Slim record for list endpoint (FR-VS-06): id, language, source, created_at."""
+    """Slim record for the list endpoint (FR-VS-06).
+
+    Carries the description and tags because the list is what a caller reads
+    when it has to CHOOSE a voice — a catalogue that makes you fetch each
+    record to find out how it sounds is not a catalogue.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     id: str
     language: str
+    description: str
+    tags: list[str]
     source: Literal["seed", "crud"]
     created_at: datetime
 

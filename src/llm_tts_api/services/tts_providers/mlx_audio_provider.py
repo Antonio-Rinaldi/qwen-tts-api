@@ -22,6 +22,8 @@ class MLXAudioTTSProvider(CachedModelProvider):
     """Generic mlx-audio provider supporting clone and named-voice synthesis."""
 
     provider_name = "mlx_audio"
+    # mlx-audio models capture per-thread state at load; see the base class.
+    models_are_thread_bound = True
     # mlx-audio is built on Apple's MLX runtime (Metal backend). Only Apple
     # Silicon hosts ("mps") can execute it; on CUDA/CPU the underlying load
     # would fail. Declared as a capability per FR-HW-07.
@@ -85,6 +87,10 @@ class MLXAudioTTSProvider(CachedModelProvider):
             available_params=params,
         )
 
+    def _generate(self, model: Any, args: dict[str, Any]) -> list[Any]:
+        """Generate where this model is allowed to be touched."""
+        return self._run_bound(lambda: list(model.generate(**args)))
+
     def synthesize_chunks(self, request: SynthesisRequest) -> list[bytes]:
         """Synthesize all chunks and return WAV payloads."""
         model = self._get_model(request.model_name)
@@ -99,7 +105,7 @@ class MLXAudioTTSProvider(CachedModelProvider):
             for chunk in request.chunks:
                 synthesis_args = {"text": chunk, **voice_selection.primary_args, **generation_args}
                 try:
-                    results = model.generate(**synthesis_args)
+                    results = self._generate(model, synthesis_args)
                 except AssertionError as exc:
                     if voice_selection.used_named_voice and voice_selection.clone_fallback_args:
                         fallback_args = {
@@ -107,7 +113,7 @@ class MLXAudioTTSProvider(CachedModelProvider):
                             **voice_selection.clone_fallback_args,
                             **generation_args,
                         }
-                        results = model.generate(**fallback_args)
+                        results = self._generate(model, fallback_args)
                     else:
                         raise invalid_request(str(exc), param="voice") from exc
 

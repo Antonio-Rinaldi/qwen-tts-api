@@ -126,7 +126,7 @@ JSON request body (`SynthesizeRequest`, `extra="forbid"`):
 |---------------------------|------------------|-----------------------------------------------------------------------|
 | `input`                   | string           | Required. Length capped at `TTS_MAX_INPUT_CHARS`.                     |
 | `voice`                   | string \| null   | Voice id from the voice store. Required at the handler (envelope `voice_required`) — may instead be supplied by the resolved preset (FR-PR-03). |
-| `preset`                  | string \| null   | Named preset (open string; built-ins `fast` / `balanced` / `quality`). Unset → `TTS_DEFAULT_PRESET`. Unknown name → `validation_error.preset_unknown` (FR-PR-07). |
+| `preset`                  | string \| null   | Named preset (open string; built-ins `fast` / `balanced` / `throughput` / `quality`). Unset → `TTS_DEFAULT_PRESET`. Unknown name → `validation_error.preset_unknown` (FR-PR-07). |
 | `provider`                | string \| null   | Optional override (`mlx_audio`, `voxtral`, `vllm-omni`).              |
 | `model`                   | string \| null   | Optional model override; must be in the active provider's allow-list. |
 | `response_format`         | `"wav"`          | Currently only WAV is supported end-to-end.                           |
@@ -190,13 +190,20 @@ failure raises `config_error.presets_invalid` /
 `config_error.preset_provider_invalid` / `config_error.presets_unsafe_permissions`
 and the service refuses to come up (NFR-SE-09 / FR-PR-02 / FR-PR-13).
 
-Three presets ship out of the box:
+Four presets ship out of the box:
 
-| Name       | Description                                                          | Pinned `(provider, model)`                          | Notable defaults                                                  |
-|------------|----------------------------------------------------------------------|-----------------------------------------------------|-------------------------------------------------------------------|
-| `fast`     | Low-TTFB interactive. Conservative sampling, single-sentence chunks. | — (uses the auto-selected provider + its default)   | `temperature=0.7`, `top_p=0.9`, `max_sentences_per_chunk=1`.      |
-| `balanced` | Cycle-1 default behaviour. The server default unless overridden.     | — (uses the auto-selected provider + its default)   | `temperature=0.8`, `top_p=0.95`, `max_sentences_per_chunk=2`.     |
-| `quality`  | Buffered audiobook chapter. Full post-processing.                    | `mlx_audio` + `Qwen/Qwen3-TTS-12Hz-0.6B-Base`       | `language=en`, `response_format=flac` (soft-ignored — see note), `postprocess.rms_normalize=true`, `postprocess.silence_trim=true`. |
+| Name        | Description                                                          | Pinned `(provider, model)`                          | Notable defaults                                                  |
+|-------------|----------------------------------------------------------------------|-----------------------------------------------------|-------------------------------------------------------------------|
+| `fast`      | Lowest time-to-first-sound. **Slowest in total** — one sentence per chunk pays the reference cost most often. | — (uses the auto-selected provider + its default)   | `temperature=0.7`, `top_p=0.9`, `max_sentences_per_chunk=1`.      |
+| `balanced`  | Cycle-1 default behaviour. The server default unless overridden.     | — (uses the auto-selected provider + its default)   | `temperature=0.8`, `top_p=0.95`, `max_sentences_per_chunk=2`.     |
+| `throughput` | A long input in as few generation calls as possible — the other end of `fast`'s axis. **−34% wall time** on a 900-character input with a long reference. | — (uses the auto-selected provider + its default)   | `temperature=0.8`, `top_p=0.95`, `max_sentences_per_chunk=12`.    |
+| `quality`   | Buffered audiobook chapter. Full post-processing.                    | `mlx_audio` + `Qwen/Qwen3-TTS-12Hz-0.6B-Base`       | `language=en`, `response_format=flac` (soft-ignored — see note), `postprocess.rms_normalize=true`, `postprocess.silence_trim=true`. |
+
+Chunk size is the second-largest lever on latency after the reference length,
+because the reference is re-encoded on **every** generation call. Set
+`TTS_DEFAULT_PRESET=throughput` for a consumer that sends long inputs — the numbers
+and the reasoning are in
+[`docs/voice-reference-guide.md`](docs/voice-reference-guide.md).
 
 `quality` exercises the FR-PR-13 cross-check at startup: the
 `(provider, model)` pin is validated against the active provider's
@@ -527,17 +534,16 @@ This is documentation + minimal enforcement, not a compliance guarantee.
 }
 ```
 
-For Qwen-style voice cloning, use short, clean reference audio: 3–10 seconds
-(best around ~10 s selected from a longer 30 s+ recording), WAV format, mono,
-≥ 16 kHz (24 kHz is a solid default). `ref_text` MUST be the exact
-transcript of the chosen clip — alignment strongly improves cloning
-stability. A pre-cleaning recipe:
+**Reference audio: 8–12 seconds, mono, 24 kHz, one speaker, exact transcript.**
+Not a style preference — the reference is re-encoded on **every generation call**,
+once per chunk, so its length is the dominant term in how long a request takes.
+Measured: a 10-second reference synthesises *faster than realtime* (0.98×), an
+89-second one at 2.05×, a ten-minute one at 6.31×. A long reference also makes the
+model over-generate, producing more speech than the text contains.
 
-```bash
-ffmpeg -y -i input.wav \
-  -af "aformat=channel_layouts=mono,aresample=24000:resampler=soxr,highpass=f=80,lowpass=f=8000,afftdn=nf=-23,acompressor=threshold=-21dB:ratio=2.5:attack=4:release=60:makeup=2" \
-  -ar 24000 -sample_fmt s16 ref_audio.wav
-```
+Full rules with the measurements behind each of them, the `ffmpeg` selection and
+cleaning recipe, and a script that audits the voices already in the store:
+[`docs/voice-reference-guide.md`](docs/voice-reference-guide.md).
 
 ## Performance baseline
 

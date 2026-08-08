@@ -21,11 +21,25 @@
     "label": "Balanced (default)",
     "description": "Cycle-1 default behaviour. Operator-tunable for exact byte-compatibility (A-PR-1).",
     "defaults": {
-      "provider": "mlx_audio",
-      "model": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
       "temperature": 0.8,
       "top_p": 0.95,
       "max_sentences_per_chunk": 2,
+      "normalize_db": -20.0,
+      "response_format": "wav",
+      "postprocess": {
+        "rms_normalize": false,
+        "silence_trim": false,
+        "denoise": false
+      }
+    }
+  },
+  "throughput": {
+    "label": "Throughput (long inputs, fewest generation calls)",
+    "description": "Trades time-to-first-byte for total throughput — the other end of the axis `fast` sits on. The reference audio is re-encoded on every generation call, so splitting a long input into chunks multiplies that cost: measured on 900 characters, four chunks run at 1.52x realtime and one chunk at 1.05x. Provider and model are left to the deployment.",
+    "defaults": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "max_sentences_per_chunk": 12,
       "normalize_db": -20.0,
       "response_format": "wav",
       "postprocess": {
@@ -40,7 +54,7 @@
     "description": "Higher-fidelity preset with full post-processing pipeline and FLAC output (buffered only). Pins MLX-Audio + Qwen3 to demonstrate provider/model selection.",
     "defaults": {
       "provider": "mlx_audio",
-      "model": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+      "model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
       "temperature": 0.8,
       "top_p": 0.95,
       "max_sentences_per_chunk": 3,
@@ -50,7 +64,7 @@
       "postprocess": {
         "rms_normalize": true,
         "silence_trim": true,
-        "denoise": false
+        "denoise": true
       }
     }
   }

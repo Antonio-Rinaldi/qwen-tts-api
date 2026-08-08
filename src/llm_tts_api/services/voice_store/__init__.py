@@ -24,6 +24,8 @@ from llm_tts_api.services.voice_store.records import (
     VOICE_ID_PATTERN,
     VOICE_ID_REGEX,
     VoiceRecord,
+    normalize_description,
+    normalize_tags,
     validate_voice_id,
 )
 from llm_tts_api.services.voice_store.seed_ingestion import (
@@ -43,6 +45,8 @@ __all__ = [
     "VoiceMetadataRepository",
     "VoiceNotFoundError",
     "VoiceRecord",
+    "normalize_description",
+    "normalize_tags",
     "VoiceSeedIngestor",
     "VoiceStoreError",
     "force_polling_from_env",

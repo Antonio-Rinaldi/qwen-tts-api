@@ -214,6 +214,28 @@ def check_presets_file_permissions(path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def models_pinned_by_presets(registry: PresetRegistry) -> dict[str, frozenset[str]]:
+    """Which models this preset file asks for, grouped by the provider it names.
+
+    A preset file is operator configuration exactly as ``TTS_*_MODEL_ALLOWED``
+    is, so a model pinned here is a model the operator has authorised. The
+    caller folds this into the allow-lists before the cross-check below runs;
+    the two used to be able to disagree, and the server resolved the
+    disagreement by refusing to start.
+
+    A preset that pins a model but no provider is skipped: an auto-selected
+    provider may pick a different one at runtime, so there is no provider to
+    authorise it against. Runtime resolution still checks that combination.
+    """
+    pinned: dict[str, set[str]] = {}
+    for entry in registry._presets.values():  # noqa: SLF001 — same module
+        provider, model = entry.defaults.provider, entry.defaults.model
+        if provider is None or model is None:
+            continue
+        pinned.setdefault(provider, set()).add(model)
+    return {provider: frozenset(models) for provider, models in pinned.items()}
+
+
 def validate_preset_providers(
     registry: PresetRegistry,
     allow_lists: Mapping[str, Mapping[str, object] | list[str] | frozenset[str]],
