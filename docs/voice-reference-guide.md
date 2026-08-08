@@ -78,6 +78,32 @@ problem and the reason these numbers are ratios rather than absolutes.
 Nothing else measured comes close. Sampling temperature, `top_p` and the model
 cache were all tested and none of them moves the result more than a few percent.
 
+### The second lever: ask for fewer chunks
+
+Because the reference is re-encoded per chunk, a consumer sending whole paragraphs
+should ask for a chunk large enough to hold one. Through `POST /v1/audio/speech`,
+which forbids per-request knobs by design (FR-PR-10), the only way to set that is
+the preset — so there is one for it:
+
+```bash
+TTS_DEFAULT_PRESET=narration
+```
+
+Measured on the same 900-character paragraph, through that endpoint:
+
+| voice | `balanced` (2 sentences/chunk) | `narration` (12) |
+|---|---|---|
+| `alloy`, 17 s reference | 37.5 s · 1.00× | 33.9 s · **0.91×** |
+| `gold`, 89 s reference | 63.1 s · 1.59× | 41.4 s · **1.06×** |
+
+The worse the reference, the more this helps — which is the point: it does not fix
+a bad reference, it stops multiplying it. Fix the reference as well.
+
+`balanced` deliberately keeps its two sentences: it exists to preserve the Cycle-1
+byte-identity invariant (A-PR-1 / NFR-PT-05). Use `fast` only when time-to-first-
+sound is what matters, and know that it is the **slowest** of the three in total —
+one sentence per chunk pays the reference cost most often.
+
 ---
 
 ## The rules

@@ -126,7 +126,7 @@ JSON request body (`SynthesizeRequest`, `extra="forbid"`):
 |---------------------------|------------------|-----------------------------------------------------------------------|
 | `input`                   | string           | Required. Length capped at `TTS_MAX_INPUT_CHARS`.                     |
 | `voice`                   | string \| null   | Voice id from the voice store. Required at the handler (envelope `voice_required`) — may instead be supplied by the resolved preset (FR-PR-03). |
-| `preset`                  | string \| null   | Named preset (open string; built-ins `fast` / `balanced` / `quality`). Unset → `TTS_DEFAULT_PRESET`. Unknown name → `validation_error.preset_unknown` (FR-PR-07). |
+| `preset`                  | string \| null   | Named preset (open string; built-ins `fast` / `balanced` / `narration` / `quality`). Unset → `TTS_DEFAULT_PRESET`. Unknown name → `validation_error.preset_unknown` (FR-PR-07). |
 | `provider`                | string \| null   | Optional override (`mlx_audio`, `voxtral`, `vllm-omni`).              |
 | `model`                   | string \| null   | Optional model override; must be in the active provider's allow-list. |
 | `response_format`         | `"wav"`          | Currently only WAV is supported end-to-end.                           |
@@ -190,13 +190,20 @@ failure raises `config_error.presets_invalid` /
 `config_error.preset_provider_invalid` / `config_error.presets_unsafe_permissions`
 and the service refuses to come up (NFR-SE-09 / FR-PR-02 / FR-PR-13).
 
-Three presets ship out of the box:
+Four presets ship out of the box:
 
-| Name       | Description                                                          | Pinned `(provider, model)`                          | Notable defaults                                                  |
-|------------|----------------------------------------------------------------------|-----------------------------------------------------|-------------------------------------------------------------------|
-| `fast`     | Low-TTFB interactive. Conservative sampling, single-sentence chunks. | — (uses the auto-selected provider + its default)   | `temperature=0.7`, `top_p=0.9`, `max_sentences_per_chunk=1`.      |
-| `balanced` | Cycle-1 default behaviour. The server default unless overridden.     | — (uses the auto-selected provider + its default)   | `temperature=0.8`, `top_p=0.95`, `max_sentences_per_chunk=2`.     |
-| `quality`  | Buffered audiobook chapter. Full post-processing.                    | `mlx_audio` + `Qwen/Qwen3-TTS-12Hz-0.6B-Base`       | `language=en`, `response_format=flac` (soft-ignored — see note), `postprocess.rms_normalize=true`, `postprocess.silence_trim=true`. |
+| Name        | Description                                                          | Pinned `(provider, model)`                          | Notable defaults                                                  |
+|-------------|----------------------------------------------------------------------|-----------------------------------------------------|-------------------------------------------------------------------|
+| `fast`      | Lowest time-to-first-sound. **Slowest in total** — one sentence per chunk pays the reference cost most often. | — (uses the auto-selected provider + its default)   | `temperature=0.7`, `top_p=0.9`, `max_sentences_per_chunk=1`.      |
+| `balanced`  | Cycle-1 default behaviour. The server default unless overridden.     | — (uses the auto-selected provider + its default)   | `temperature=0.8`, `top_p=0.95`, `max_sentences_per_chunk=2`.     |
+| `narration` | Whole paragraphs in as few generation calls as possible. **−34% wall time** on a 900-character passage with a long reference. | — (uses the auto-selected provider + its default)   | `temperature=0.8`, `top_p=0.95`, `max_sentences_per_chunk=12`.    |
+| `quality`   | Buffered audiobook chapter. Full post-processing.                    | `mlx_audio` + `Qwen/Qwen3-TTS-12Hz-0.6B-Base`       | `language=en`, `response_format=flac` (soft-ignored — see note), `postprocess.rms_normalize=true`, `postprocess.silence_trim=true`. |
+
+Chunk size is the second-largest lever on latency after the reference length,
+because the reference is re-encoded on **every** generation call. Set
+`TTS_DEFAULT_PRESET=narration` for a consumer that sends paragraphs — the numbers
+and the reasoning are in
+[`docs/voice-reference-guide.md`](docs/voice-reference-guide.md).
 
 `quality` exercises the FR-PR-13 cross-check at startup: the
 `(provider, model)` pin is validated against the active provider's
