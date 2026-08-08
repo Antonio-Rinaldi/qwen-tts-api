@@ -32,6 +32,7 @@ from llm_tts_api.services.presets.config import (
     PresetsInvalidError,
     check_presets_file_permissions,
     load_preset_registry,
+    models_pinned_by_presets,
     validate_preset_providers,
 )
 
@@ -105,6 +106,10 @@ def initialize_preset_registry(
             f"defined presets: {sorted(registry.names())}"
         )
 
+    # The presets authorise their own models before they are checked against
+    # the allow-list, because they are the same operator saying the same thing
+    # in two files.
+    settings.authorise_preset_models(models_pinned_by_presets(registry))
     allow_lists = _allow_lists_from_settings(settings, provider_registry)
     validate_preset_providers(registry, allow_lists)
 

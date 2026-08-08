@@ -21,8 +21,6 @@
     "label": "Balanced (default)",
     "description": "Cycle-1 default behaviour. Operator-tunable for exact byte-compatibility (A-PR-1).",
     "defaults": {
-      "provider": "mlx_audio",
-      "model": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
       "temperature": 0.8,
       "top_p": 0.95,
       "max_sentences_per_chunk": 2,

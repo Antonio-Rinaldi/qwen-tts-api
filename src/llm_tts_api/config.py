@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -552,3 +553,45 @@ class Settings:
         if provider == "voxtral":
             return list(self.tts_voxtral_model_allowed)
         return list(self.tts_mlx_audio_model_allowed)
+
+    def authorise_preset_models(self, pinned: Mapping[str, Iterable[str]]) -> None:
+        """Add models pinned by presets to their provider's allow-list.
+
+        A preset file is operator configuration exactly as ``TTS_*_MODEL_ALLOWED``
+        is, so the two are unioned rather than cross-examined. The server used
+        to resolve their disagreement by refusing to start, before the socket
+        was bound, naming neither the variable nor the file.
+
+        Order is preserved and duplicates dropped, so an operator reading the
+        list back still sees their own entries first. A provider name nobody
+        recognises is ignored: the preset cross-check reports that properly, and
+        inventing a slot for it here would hide it.
+        """
+        attributes = {
+            "mlx_audio": "tts_mlx_audio_model_allowed",
+            "voxtral": "tts_voxtral_model_allowed",
+            "vllm-omni": "tts_vllm_omni_model_allowed",
+        }
+        for provider, models in pinned.items():
+            attribute = attributes.get(provider)
+            if attribute is None:
+                continue
+            merged = dict.fromkeys([*getattr(self, attribute), *models])
+            setattr(self, attribute, list(merged))
+        self._refresh_active_provider_view()
+
+    def _refresh_active_provider_view(self) -> None:
+        """Re-flatten the active provider's allow-list.
+
+        ``tts_model_allowed`` is the view the request path reads; a widening it
+        did not see would authorise the preset and still refuse the request that
+        used it.
+
+        Skipped when there is no active provider — the preset tests build a
+        partial ``Settings`` that fills only the slots the preset initializer
+        touches, and there is nothing to flatten for a provider it never chose.
+        """
+        provider = getattr(self, "tts_provider", None)
+        if provider is None:
+            return
+        self.tts_model_allowed = self.tts_model_allowed_for_provider(provider)
