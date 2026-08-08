@@ -26,7 +26,12 @@ from llm_tts_api.services.voice_store.errors import (
     VoiceAlreadyExistsError,
     VoiceNotFoundError,
 )
-from llm_tts_api.services.voice_store.records import VoiceRecord, validate_voice_id
+from llm_tts_api.services.voice_store.records import (
+    VoiceRecord,
+    normalize_description,
+    normalize_tags,
+    validate_voice_id,
+)
 
 _METADATA_FILENAME = "metadata.json"
 
@@ -42,6 +47,8 @@ def _serialize_record(record: VoiceRecord) -> dict[str, Any]:
         "temperature": record.temperature,
         "top_p": record.top_p,
         "max_sentences_per_chunk": record.max_sentences_per_chunk,
+        "description": record.description,
+        "tags": list(record.tags),
         "source": record.source,
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
@@ -59,6 +66,10 @@ def _deserialize_record(raw: dict[str, Any]) -> VoiceRecord:
         temperature=float(raw.get("temperature", 0.8)),
         top_p=float(raw.get("top_p", 0.95)),
         max_sentences_per_chunk=int(raw.get("max_sentences_per_chunk", 2)),
+        # Absent in documents written before these fields existed. They heal
+        # themselves on the next atomic write, so no migration is needed.
+        description=normalize_description(raw.get("description")),
+        tags=normalize_tags(raw.get("tags")),
         source=raw.get("source", "crud"),
         created_at=_parse_dt(raw.get("created_at")),
         updated_at=_parse_dt(raw.get("updated_at")),
