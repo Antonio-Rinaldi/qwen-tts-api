@@ -88,3 +88,19 @@ def test_the_language_reaches_the_aligner(
 
     assert seen["language"] == "English"
     assert seen["text"] == "ciao"
+
+
+def test_a_zero_length_span_is_widened_to_the_next_word() -> None:
+    # Measured against the real aligner: a short leading word came back as
+    # 160-160 ms. A caller asking "which word at this position" tests
+    # `start <= t < end`, so a zero-length span can never be the answer and the
+    # word would simply never light.
+    from llm_tts_api.services.forced_alignment import _widen_empty_spans
+
+    widened = _widen_empty_spans(
+        [WordTiming("Il", 160, 160), WordTiming("porto", 160, 560)]
+    )
+
+    # It now runs up to where the next word begins.
+    assert widened[0].start_ms < widened[0].end_ms
+    assert widened[1] == WordTiming("porto", 160, 560)

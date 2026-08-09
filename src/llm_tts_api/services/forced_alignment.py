@@ -95,7 +95,29 @@ def _align_with_model(
             len(split_source(text)),
         )
         return []
-    return timings
+    return _widen_empty_spans(timings)
+
+
+def _widen_empty_spans(timings: list[WordTiming]) -> list[WordTiming]:
+    """Give a zero-length span somewhere to live.
+
+    The aligner sometimes reports start == end on a short leading word —
+    measured: "Il" came back as 160–160 ms. A caller asking which word is being
+    spoken at a position tests ``start <= t < end``, so such a word can never be
+    the answer and would simply never light. Extending it to where the next word
+    begins is the honest reading: the audio between them belongs to it.
+    """
+    widened = list(timings)
+    for i, timing in enumerate(widened):
+        if timing.end_ms > timing.start_ms:
+            continue
+        next_start = widened[i + 1].start_ms if i + 1 < len(widened) else timing.start_ms + 1
+        widened[i] = WordTiming(
+            word=timing.word,
+            start_ms=timing.start_ms,
+            end_ms=max(next_start, timing.start_ms + 1),
+        )
+    return widened
 
 
 def _load(model_name: str) -> Any:
