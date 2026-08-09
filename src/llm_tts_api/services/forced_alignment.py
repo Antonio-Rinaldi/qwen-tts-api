@@ -84,18 +84,55 @@ def _align_with_model(
         if str(item.text).strip()
     ]
 
-    # The aligner tokenises the text its own way, so its item count need not
-    # match the words a caller will render. When it does not, the caller is
-    # better served by its own estimate than by spans that do not line up with
-    # what is on screen.
-    if len(timings) != len(split_source(text)):
-        logger.info(
-            "alignment returned %d spans for %d words; leaving it to the caller",
-            len(timings),
-            len(split_source(text)),
+    return _widen_empty_spans(_onto_source_words(text, timings))
+
+
+def _speakable(word: str) -> bool:
+    """Whether the aligner will return a span for this word.
+
+    Its tokeniser splits on whitespace and then strips from each token
+    everything that is not a letter, a digit or an apostrophe — **dropping the
+    token when nothing survives**. A lone dash, an ellipsis, a stray quote:
+    gone. Ours keeps them, so comparing the two counts directly compares
+    different things, and a single such token in a hundred and twenty was enough
+    to throw a whole passage away.
+    """
+    return any(ch.isalnum() or ch == "'" for ch in word)
+
+
+def _onto_source_words(text: str, spans: list[WordTiming]) -> list[WordTiming]:
+    """Put the aligner's spans back on the words a caller will render.
+
+    The caller lights words against what is on screen, so it needs an entry per
+    rendered word — including the punctuation-only ones the aligner never spoke.
+    Those take the instant their neighbour ends, which is where they sit in the
+    reading anyway.
+
+    A count that still disagrees means the aligner understood a different text.
+    Nothing here is trustworthy then, and the caller's own estimate is better.
+    """
+    words = split_source(text)
+    spoken = [index for index, word in enumerate(words) if _speakable(word)]
+    if len(spans) != len(spoken):
+        logger.warning(
+            "alignment returned %d spans for %d speakable words (%d rendered); "
+            "leaving it to the caller",
+            len(spans),
+            len(spoken),
+            len(words),
         )
         return []
-    return _widen_empty_spans(timings)
+
+    by_index = dict(zip(spoken, spans, strict=True))
+    out: list[WordTiming] = []
+    for index, word in enumerate(words):
+        span = by_index.get(index)
+        if span is None:
+            at = out[-1].end_ms if out else 0
+            out.append(WordTiming(word=word, start_ms=at, end_ms=at))
+        else:
+            out.append(WordTiming(word=word, start_ms=span.start_ms, end_ms=span.end_ms))
+    return out
 
 
 def _widen_empty_spans(timings: list[WordTiming]) -> list[WordTiming]:

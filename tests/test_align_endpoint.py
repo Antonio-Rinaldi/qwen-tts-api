@@ -113,3 +113,36 @@ def test_a_zero_length_span_on_the_last_word_still_gets_a_moment() -> None:
     widened = _widen_empty_spans([WordTiming("fine", 900, 900)])
 
     assert widened[0].end_ms > widened[0].start_ms
+
+
+def test_punctuation_only_words_do_not_throw_the_passage_away() -> None:
+    # The aligner drops a token that is nothing but punctuation, so its span
+    # count is smaller than the number of rendered words. Comparing the two
+    # directly discarded whole passages — one lone dash in a hundred and twenty
+    # words was enough.
+    from llm_tts_api.services.forced_alignment import _onto_source_words
+
+    out = _onto_source_words(
+        "uno — due",
+        [WordTiming("uno", 0, 400), WordTiming("due", 500, 900)],
+    )
+
+    assert [w.word for w in out] == ["uno", "—", "due"]
+    # The dash takes the instant its neighbour ends: it is in the reading, but
+    # nothing was spoken for it.
+    assert (out[1].start_ms, out[1].end_ms) == (400, 400)
+    assert (out[2].start_ms, out[2].end_ms) == (500, 900)
+
+
+def test_an_alignment_of_a_different_text_is_still_refused() -> None:
+    from llm_tts_api.services.forced_alignment import _onto_source_words
+
+    assert _onto_source_words("uno due tre", [WordTiming("uno", 0, 400)]) == []
+
+
+def test_an_apostrophe_keeps_a_word_speakable() -> None:
+    from llm_tts_api.services.forced_alignment import _onto_source_words
+
+    out = _onto_source_words("l'aria", [WordTiming("l'aria", 0, 500)])
+
+    assert [w.word for w in out] == ["l'aria"]
