@@ -98,9 +98,18 @@ def test_a_zero_length_span_is_widened_to_the_next_word() -> None:
     from llm_tts_api.services.forced_alignment import _widen_empty_spans
 
     widened = _widen_empty_spans(
-        [WordTiming("Il", 160, 160), WordTiming("porto", 160, 560)]
+        [WordTiming("Il", 120, 120), WordTiming("porto", 160, 560)]
     )
 
-    # It now runs up to where the next word begins.
-    assert widened[0].start_ms < widened[0].end_ms
+    # It runs up to exactly where the next word begins — the audio between them
+    # belongs to it — and its neighbour is untouched.
+    assert widened[0] == WordTiming("Il", 120, 160)
     assert widened[1] == WordTiming("porto", 160, 560)
+
+
+def test_a_zero_length_span_on_the_last_word_still_gets_a_moment() -> None:
+    from llm_tts_api.services.forced_alignment import _widen_empty_spans
+
+    widened = _widen_empty_spans([WordTiming("fine", 900, 900)])
+
+    assert widened[0].end_ms > widened[0].start_ms
