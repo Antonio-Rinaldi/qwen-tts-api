@@ -36,6 +36,7 @@ from llm_tts_api.errors import (
     validation_exception_handler,
 )
 from llm_tts_api.observability import RequestIDMiddleware
+from llm_tts_api.routers.align import router as align_router
 from llm_tts_api.routers.audio import router as audio_router
 from llm_tts_api.routers.chat import router as chat_router
 from llm_tts_api.routers.health import router as health_router
@@ -304,6 +305,7 @@ def create_app() -> FastAPI:
     app.include_router(realtime_router)
     app.include_router(voices_router)
     app.include_router(synthesize_router)
+    app.include_router(align_router)
     return app
 
 

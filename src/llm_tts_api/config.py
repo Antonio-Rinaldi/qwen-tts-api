@@ -75,6 +75,12 @@ class Settings:
     stt_model_default: str = "whisper-1"
     stt_model_allowed: list[str] = field(default_factory=list)
 
+    #: Model used to time known text against the audio speaking it. Empty turns
+    #: forced alignment off, and the alignment endpoint falls back to
+    #: transcribing with ``stt_model_default`` — strictly more work and less
+    #: certain, which is why the aligner is the default.
+    aligner_model: str = "mlx-community/Qwen3-ForcedAligner-0.6B-bf16"
+
     tts_voice_map: dict[str, VoiceConfig] = field(default_factory=dict)
     tts_max_input_chars: int = 4096
     tts_max_concurrent_requests: int = 1
@@ -291,6 +297,7 @@ class Settings:
     def _load_stt_models(self) -> None:
         """Resolve STT model default and allowed list."""
         self.stt_model_default = os.getenv("STT_MODEL_DEFAULT", self.stt_model_default)
+        self.aligner_model = os.getenv("ALIGNER_MODEL", self.aligner_model).strip()
         stt_allowed = os.getenv("STT_MODEL_ALLOWED", "").strip()
         self.stt_model_allowed = (
             self._split_csv(stt_allowed) if stt_allowed else [self.stt_model_default]

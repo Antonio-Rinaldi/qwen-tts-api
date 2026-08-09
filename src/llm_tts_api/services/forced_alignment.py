@@ -1,0 +1,123 @@
+"""Timing known text against the audio that speaks it.
+
+Two ways to answer the same question, and the caller is told neither:
+
+- **Forced alignment**, when a model for it is configured. The text is already
+  known, so there is nothing to recognise — the model only has to say when each
+  word of THAT text is spoken. Exact, and nothing to reconcile afterwards.
+- **Transcription**, otherwise. :mod:`llm_tts_api.services.word_timestamps`
+  transcribes and maps the timings back onto the words that were sent, which is
+  strictly more work and strictly less certain, and exists because a deployment
+  without the aligner should still be able to answer.
+
+Both fail quiet — an empty list, never an exception. The caller is refining an
+estimate it already has, so a missing answer costs it nothing and a raised one
+would cost it a request.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+from typing import Any
+
+import numpy as np
+import soundfile as sf  # type: ignore[import-untyped]
+
+from llm_tts_api.services.tts_providers.mlx_thread import run_on_mlx_thread
+from llm_tts_api.services.word_timestamps import WordTiming, split_source, word_timings
+
+logger = logging.getLogger(__name__)
+
+_model_cache: dict[str, Any] = {}
+
+
+def align(
+    wav_bytes: bytes,
+    text: str,
+    *,
+    aligner_model: str,
+    transcriber_model: str,
+    language: str = "Italian",
+) -> list[WordTiming]:
+    """When each word of ``text`` is spoken in ``wav_bytes``.
+
+    ``aligner_model`` empty falls through to the transcriber, which is how a
+    deployment turns forced alignment off without losing the feature.
+    """
+    if not text.strip() or not wav_bytes:
+        return []
+    if aligner_model:
+        aligned = _align_with_model(wav_bytes, text, aligner_model, language)
+        if aligned:
+            return aligned
+        # An aligner that answered nothing is a fault, not an answer: fall
+        # through rather than report silence as a result.
+        logger.warning("forced alignment produced nothing | model=%s", aligner_model)
+    if transcriber_model:
+        return word_timings(
+            wav_bytes, text, model_name=transcriber_model, language=_iso(language)
+        )
+    return []
+
+
+def _align_with_model(
+    wav_bytes: bytes, text: str, model_name: str, language: str
+) -> list[WordTiming]:
+    try:
+        model = _load(model_name)
+        audio = _mono(wav_bytes)
+        result = run_on_mlx_thread(lambda: model.generate(audio, text, language=language))
+    except Exception:  # noqa: BLE001 - a refinement never fails its caller
+        logger.warning("forced aligner unavailable | model=%s", model_name, exc_info=True)
+        return []
+
+    first = result[0] if isinstance(result, list) else result
+    items = getattr(first, "items", None) or []
+    timings = [
+        WordTiming(
+            word=str(item.text),
+            start_ms=int(float(item.start_time) * 1000),
+            end_ms=int(float(item.end_time) * 1000),
+        )
+        for item in items
+        if str(item.text).strip()
+    ]
+
+    # The aligner tokenises the text its own way, so its item count need not
+    # match the words a caller will render. When it does not, the caller is
+    # better served by its own estimate than by spans that do not line up with
+    # what is on screen.
+    if len(timings) != len(split_source(text)):
+        logger.info(
+            "alignment returned %d spans for %d words; leaving it to the caller",
+            len(timings),
+            len(split_source(text)),
+        )
+        return []
+    return timings
+
+
+def _load(model_name: str) -> Any:
+    if model_name not in _model_cache:
+        from mlx_audio.stt.utils import load_model  # type: ignore[import-untyped]
+
+        # On the MLX thread, like every model here: the state it captures
+        # belongs to the thread that created it, and this one shares the GPU
+        # with synthesis, which the single thread also serialises.
+        _model_cache[model_name] = run_on_mlx_thread(lambda: load_model(model_name))
+    return _model_cache[model_name]
+
+
+def _mono(wav_bytes: bytes) -> np.ndarray:
+    audio, _ = sf.read(io.BytesIO(wav_bytes), dtype="float32", always_2d=False)
+    array = np.asarray(audio)
+    return array.mean(axis=1) if array.ndim > 1 else array
+
+
+#: The aligner names languages in full; the transcriber wants a code.
+_ISO = {"Italian": "it", "English": "en", "Spanish": "es", "French": "fr", "German": "de"}
+
+
+def _iso(language: str) -> str | None:
+    return _ISO.get(language)

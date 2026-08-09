@@ -1,0 +1,90 @@
+"""``POST /v1/tts/align``.
+
+The endpoint's job is small — decode, delegate, shape the answer — so what is
+worth pinning is where it draws the line between "your mistake" and "no answer
+available". A malformed request is the caller's and is told; everything after
+that is best-effort, because alignment refines an estimate the caller already
+has and must never cost it a request.
+"""
+
+from __future__ import annotations
+
+import base64
+
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_tts_api.services.word_timestamps import WordTiming
+
+AUDIO = base64.b64encode(b"RIFF....WAVEfmt ").decode()
+
+
+def test_returns_one_entry_per_word(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "llm_tts_api.routers.align.align",
+        lambda *a, **k: [WordTiming("Due", 0, 400), WordTiming("monete", 400, 1000)],
+    )
+
+    response = client.post("/v1/tts/align", json={"audio": AUDIO, "text": "Due monete"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "words": [
+            {"word": "Due", "start_ms": 0, "end_ms": 400},
+            {"word": "monete", "start_ms": 400, "end_ms": 1000},
+        ]
+    }
+
+
+def test_no_alignment_available_is_an_empty_list_not_an_error(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No model configured, an unreadable clip, an alignment that did not line up
+    # with the words: all the same outcome, because the caller's next move is
+    # the same — keep the estimate it already had.
+    monkeypatch.setattr("llm_tts_api.routers.align.align", lambda *a, **k: [])
+
+    response = client.post("/v1/tts/align", json={"audio": AUDIO, "text": "Due monete"})
+
+    assert response.status_code == 200
+    assert response.json() == {"words": []}
+
+
+def test_audio_that_is_not_base64_is_the_caller_s_mistake(client: TestClient) -> None:
+    response = client.post("/v1/tts/align", json={"audio": "not base64!!", "text": "x"})
+
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "audio"
+
+
+def test_an_empty_text_is_rejected_by_the_schema(client: TestClient) -> None:
+    response = client.post("/v1/tts/align", json={"audio": AUDIO, "text": ""})
+
+    assert response.status_code == 422
+
+
+def test_unknown_fields_are_rejected(client: TestClient) -> None:
+    # `extra="forbid"`, like every other request schema here: a misspelled knob
+    # that is silently ignored is worse than one that is refused.
+    response = client.post(
+        "/v1/tts/align", json={"audio": AUDIO, "text": "x", "langauge": "Italian"}
+    )
+
+    assert response.status_code == 422
+
+
+def test_the_language_reaches_the_aligner(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, object] = {}
+
+    def spy(wav: bytes, text: str, **kwargs: object) -> list[WordTiming]:
+        seen.update(kwargs)
+        seen["text"] = text
+        return []
+
+    monkeypatch.setattr("llm_tts_api.routers.align.align", spy)
+    client.post("/v1/tts/align", json={"audio": AUDIO, "text": "ciao", "language": "English"})
+
+    assert seen["language"] == "English"
+    assert seen["text"] == "ciao"

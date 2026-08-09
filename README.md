@@ -373,6 +373,11 @@ asserts this list stays in sync with the code.
 - `STT_MODEL_DEFAULT` — default STT model id (the transcription/translation
   surface is currently 501-stubbed).
 - `STT_MODEL_ALLOWED` — CSV allow-list for STT.
+- `ALIGNER_MODEL` — model used by `POST /v1/tts/align` to time known text against
+  the audio speaking it. Empty turns forced alignment off, and the endpoint falls
+  back to transcribing with `STT_MODEL_DEFAULT` and mapping the timings onto the
+  text that was sent — strictly more work and less certain, which is why the
+  aligner is the default.
 
 ### Limits and runtime knobs (S-007 / S-008 / S-010 / S-012)
 

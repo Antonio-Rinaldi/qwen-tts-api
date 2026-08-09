@@ -22,7 +22,9 @@ def test_splits_the_source_into_words() -> None:
 
 def test_a_clean_transcript_times_every_word() -> None:
     source = ["Due", "monete", "d'argento."]
-    timings = align_to_source(source, heard(("Due", 0.0, 0.4), ("monete", 0.4, 1.0), ("d'argento", 1.0, 1.8)))
+    timings = align_to_source(
+        source, heard(("Due", 0.0, 0.4), ("monete", 0.4, 1.0), ("d'argento", 1.0, 1.8))
+    )
 
     assert [t.word for t in timings] == source
     assert (timings[0].start_ms, timings[0].end_ms) == (0, 400)
@@ -32,7 +34,9 @@ def test_a_clean_transcript_times_every_word() -> None:
 def test_punctuation_and_case_do_not_stop_a_match() -> None:
     # The transcriber punctuates and capitalises to its own taste; the words are
     # the same words.
-    timings = align_to_source(["Ferro,", "davvero!"], heard(("ferro", 0.0, 0.5), ("Davvero", 0.5, 1.2)))
+    timings = align_to_source(
+        ["Ferro,", "davvero!"], heard(("ferro", 0.0, 0.5), ("Davvero", 0.5, 1.2))
+    )
 
     assert [(t.start_ms, t.end_ms) for t in timings] == [(0, 500), (500, 1200)]
 

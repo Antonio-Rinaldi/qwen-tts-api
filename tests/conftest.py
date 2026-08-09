@@ -108,12 +108,15 @@ def _stub_app_state(app_state: object, fake_tts: FakeTTSService) -> None:
     settings.tts_model_default = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
     settings.tts_model_allowed = ["Qwen/Qwen3-TTS-12Hz-0.6B-Base"]
     settings.tts_mlx_audio_model_default = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+    settings.stt_model_default = "whisper-1"
+    # Empty: alignment is a refinement, and a unit test that wanted it
+    # would be loading a 1.7 GB model to assert arithmetic.
+    settings.aligner_model = ""
     settings.tts_mlx_audio_model_allowed = ["Qwen/Qwen3-TTS-12Hz-0.6B-Base"]
     settings.tts_voxtral_model_default = "mlx-community/Voxtral-4B-TTS-2603-mlx-4bit"
     settings.tts_voxtral_model_allowed = ["mlx-community/Voxtral-4B-TTS-2603-mlx-4bit"]
     settings.tts_vllm_omni_model_default = "vllm-omni/default-tts"
     settings.tts_vllm_omni_model_allowed = ["vllm-omni/default-tts"]
-    settings.stt_model_default = "whisper-1"
     settings.stt_model_allowed = ["whisper-1"]
     settings.tts_voice_map = {}
     settings.tts_max_input_chars = 4096
