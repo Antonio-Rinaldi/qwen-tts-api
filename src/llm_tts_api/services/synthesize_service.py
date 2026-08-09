@@ -20,10 +20,10 @@ import logging
 import os
 import tempfile
 import wave
-from collections.abc import AsyncIterator, Mapping, MutableMapping
+from collections.abc import AsyncIterator, Iterator, Mapping, MutableMapping
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Any, Final, TypeVar
+from typing import Any, Final, TypeVar, cast
 
 import anyio.to_thread
 from fastapi import Request, Response
@@ -255,6 +255,7 @@ def _build_synthesis_request(
     voice: VoiceConfig,
     voice_name: str,
     response_format: str,
+    streaming_interval: float = 2.0,
 ) -> SynthesisRequest:
     """Construct one per-chunk :class:`SynthesisRequest` (consolidates two call sites)."""
     return SynthesisRequest(
@@ -268,7 +269,34 @@ def _build_synthesis_request(
             temperature=voice.temperature,
             top_p=voice.top_p,
         ),
+        streaming_interval=streaming_interval,
     )
+
+
+_EXHAUSTED = object()
+
+
+async def _drain_in_thread(iterator: Iterator[bytes]) -> AsyncIterator[bytes]:
+    """Pull a synchronous iterator without blocking the event loop.
+
+    One ``next()`` per hop into a worker thread: each step is a model decoding
+    audio, so it cannot run here. The iterator is closed on every exit —
+    including the caller going away mid-passage, which is what releases the
+    backend's model lock and frees its generation thread.
+    """
+    try:
+        while True:
+            piece = await anyio.to_thread.run_sync(next, iterator, _EXHAUSTED)
+            if piece is _EXHAUSTED:
+                return
+            yield cast(bytes, piece)
+    finally:
+        # Only a generator can be closed, and a backend that cannot decode
+        # incrementally hands back a plain iterator over a finished list —
+        # nothing to release there.
+        close = getattr(iterator, "close", None)
+        if callable(close):
+            await anyio.to_thread.run_sync(close)
 
 
 def _synthesis_headers(
@@ -433,8 +461,18 @@ async def _stream_synthesis_chunks(
     model_locks: dict[tuple[str, str], asyncio.Lock],
     tmp_path: str,
     totals: dict[str, int],
+    streaming_interval: float = 2.0,
 ) -> AsyncIterator[bytes]:
-    """Per-chunk async generator — yields WAV bytes as each chunk completes."""
+    """Yield WAV pieces as the backend decodes them.
+
+    The unit used to be a text chunk: each one was synthesised to completion
+    before anything went out, so a passage the chunker did not split — which is
+    what a large ``max_sentences_per_chunk`` produces — arrived as a single
+    piece at the very end. A backend that decodes incrementally now hands over
+    a piece every ``streaming_interval`` seconds of speech instead, and one
+    that cannot still answers whole chunks. Neither the caller nor the wire
+    format can tell which it got: both are WAVs, in order.
+    """
     try:
         async with concur_sem:
             key = (provider_name, model_name)
@@ -450,14 +488,19 @@ async def _stream_synthesis_chunks(
                         voice=voice,
                         voice_name=voice_name,
                         response_format=response_format,
+                        streaming_interval=streaming_interval,
                     )
-                    result: list[bytes] = await anyio.to_thread.run_sync(
-                        provider_strategy.synthesize_chunks, synthesis_req
+                    # Off the event loop, not just the iteration: a backend
+                    # that cannot decode incrementally does the whole synthesis
+                    # inside this call and returns an iterator over the result.
+                    pieces = await anyio.to_thread.run_sync(
+                        provider_strategy.synthesize_chunks_stream, synthesis_req
                     )
-                    chunk_wav = normalize_wav_rms(result[0], target_db=target_db)
-                    totals["chunks"] += 1
-                    totals["duration_ms"] += _wav_duration_ms(chunk_wav)
-                    yield chunk_wav
+                    async for piece in _drain_in_thread(pieces):
+                        piece_wav = normalize_wav_rms(piece, target_db=target_db)
+                        totals["chunks"] += 1
+                        totals["duration_ms"] += _wav_duration_ms(piece_wav)
+                        yield piece_wav
     finally:
         queue_sem.release()
         with suppress(OSError):

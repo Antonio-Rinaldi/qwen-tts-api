@@ -11,13 +11,17 @@ existing provider tests that construct a provider directly continue to work.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from threading import Lock
 from typing import Any, TypeVar
 
 from llm_tts_api.errors import invalid_request
 from llm_tts_api.services.model_cache import LRUModelCache
-from llm_tts_api.services.tts_providers.mlx_thread import run_on_mlx_thread
+from llm_tts_api.services.tts_providers.base import SynthesisRequest
+from llm_tts_api.services.tts_providers.mlx_thread import (
+    iterate_on_mlx_thread,
+    run_on_mlx_thread,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +127,32 @@ class CachedModelProvider:
         if not self.models_are_thread_bound:
             return work()
         return run_on_mlx_thread(work)
+
+    def _iterate_bound(self, make_iterator: Callable[[], Iterator[_T]]) -> Iterator[_T]:
+        """The same, for work that produces its result in pieces.
+
+        :meth:`_run_bound` returns one value; a streaming generation hands over
+        many, and on a thread-bound backend they have to cross a thread on the
+        way out. Providers that stream call this instead.
+        """
+        if not self.models_are_thread_bound:
+            return make_iterator()
+        return iterate_on_mlx_thread(make_iterator)
+
+    def synthesize_chunks_stream(self, request: SynthesisRequest) -> Iterator[bytes]:
+        """Whole chunks, one at a time — the answer for a backend that cannot
+        decode incrementally.
+
+        Not a degraded mode so much as the coarsest grain of the same thing:
+        the caller gets pieces as they finish either way, and only the size of
+        a piece differs. A provider that CAN decode incrementally overrides
+        this; nothing else has to change for it to be consumed.
+        """
+        return iter(self.synthesize_chunks(request))
+
+    def synthesize_chunks(self, request: SynthesisRequest) -> list[bytes]:
+        """Generate one WAV payload per input chunk."""
+        raise NotImplementedError
 
     # -- public retrieval ----------------------------------------------
 

@@ -60,6 +60,12 @@ class _SlowProvider:
         self._lock = threading.Lock()
         self.calls = 0
 
+    def synthesize_chunks_stream(self, request: SynthesisRequest) -> Iterator[bytes]:
+        """Whole chunks, one at a time — what a backend that cannot decode
+        incrementally answers, and enough for every test that is not about the
+        grain of the pieces."""
+        return iter(self.synthesize_chunks(request))
+
     def synthesize_chunks(self, request: SynthesisRequest) -> list[bytes]:
         _ = request
         with self._lock:

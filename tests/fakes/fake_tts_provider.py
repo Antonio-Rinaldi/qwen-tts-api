@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import wave
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -44,6 +45,12 @@ class FakeTTSProvider:
         """Return one tiny WAV payload per chunk in the request."""
         self.calls.append(request)
         return [_silent_wav(milliseconds=self.chunk_ms) for _ in request.chunks]
+
+    def synthesize_chunks_stream(self, request: SynthesisRequest) -> Iterator[bytes]:
+        """Whole chunks, one at a time — what a backend that cannot decode
+        incrementally answers, and enough for every test that is not about the
+        grain of the pieces."""
+        return iter(self.synthesize_chunks(request))
 
     def preload(self, model_name: str) -> None:
         """No-op preload so the test fixture can call it during setup."""
