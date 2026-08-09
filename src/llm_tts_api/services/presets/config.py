@@ -47,6 +47,7 @@ class PresetDefaults(BaseModel):
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     top_p: float | None = Field(default=None, gt=0.0, le=1.0)
     max_sentences_per_chunk: int | None = Field(default=None, ge=1)
+    streaming_interval: float | None = Field(default=None, gt=0.0, le=30.0)
     normalize_db: float | None = None
     response_format: Literal["wav", "wav24", "flac"] | None = None
     postprocess: PresetPostprocess | None = None

@@ -48,6 +48,11 @@ class SynthesizeRequest(BaseModel):
     )
     normalize_db: float | None = Field(default=None, description="Per-request RMS target dBFS.")
     max_sentences_per_chunk: int | None = Field(default=None, ge=1)
+    #: Seconds of speech the backend decodes before handing a piece over on the
+    #: streaming path. Lower means sound sooner and more decoder calls; higher
+    #: means the opposite. Ignored by a backend that cannot decode incrementally,
+    #: and irrelevant when ``stream`` is false.
+    streaming_interval: float | None = Field(default=None, gt=0.0, le=30.0)
     language: str | None = None
     number_lang: str | None = None
     temperature: float | None = None

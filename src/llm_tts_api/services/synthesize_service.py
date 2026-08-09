@@ -47,7 +47,11 @@ from llm_tts_api.services.audio_encoding import (
     encode_audio,
     media_type_for,
 )
-from llm_tts_api.services.audio_postprocessing import normalize_wav_rms
+from llm_tts_api.services.audio_postprocessing import (
+    normalize_wav_rms,
+    soften_tail,
+    tail_was_cut,
+)
 from llm_tts_api.services.presets.config import PresetPostprocess, PresetRegistry
 from llm_tts_api.services.text_preprocessing import (
     preprocess_for_tts,
@@ -83,6 +87,12 @@ _PIPELINE_SUPPORTED_FORMATS: Final[frozenset[str]] = frozenset(SUPPORTED_FORMATS
 #: The schema default. A request carrying this cannot prove it was deliberate.
 _DEFAULT_RESPONSE_FORMAT: Final[str] = "wav"
 
+#: Seconds of speech per streamed piece when neither request nor preset says.
+#: Two is the model's own default and measured well: pieces arrive every ~1.75 s
+#: of wall time for 2 s of speech, so a listener started on the first one never
+#: catches up.
+_DEFAULT_STREAMING_INTERVAL: Final[float] = 2.0
+
 
 @dataclass(frozen=True, slots=True)
 class EffectiveSynthesisConfig:
@@ -103,6 +113,7 @@ class EffectiveSynthesisConfig:
     temperature: float | None
     top_p: float | None
     max_sentences_per_chunk: int | None
+    streaming_interval: float | None
     normalize_db: float | None
     response_format: str
     postprocess: PresetPostprocess | None
@@ -137,6 +148,8 @@ def _format_preset_effective_header(cfg: EffectiveSynthesisConfig) -> str:
         parts.append(("top_p", cfg.top_p))
     if cfg.max_sentences_per_chunk is not None:
         parts.append(("max_sentences_per_chunk", cfg.max_sentences_per_chunk))
+    if cfg.streaming_interval is not None:
+        parts.append(("streaming_interval", cfg.streaming_interval))
     if cfg.normalize_db is not None:
         parts.append(("normalize_db", cfg.normalize_db))
     if cfg.language is not None:
@@ -208,6 +221,11 @@ def resolve_preset(
     model = _pick("model", request.model, defaults.model)
     temperature = _pick("temperature", request.temperature, defaults.temperature)
     top_p = _pick("top_p", request.top_p, defaults.top_p)
+    streaming_interval = _pick(
+        "streaming_interval",
+        request.streaming_interval,
+        defaults.streaming_interval,
+    )
     max_sentences_per_chunk = _pick(
         "max_sentences_per_chunk",
         request.max_sentences_per_chunk,
@@ -237,6 +255,7 @@ def resolve_preset(
         temperature=temperature,
         top_p=top_p,
         max_sentences_per_chunk=max_sentences_per_chunk,
+        streaming_interval=streaming_interval,
         normalize_db=normalize_db,
         response_format=resolved_format,
         postprocess=defaults.postprocess,
@@ -271,6 +290,13 @@ def _build_synthesis_request(
         ),
         streaming_interval=streaming_interval,
     )
+
+
+def _account(piece: bytes, totals: dict[str, int]) -> bytes:
+    """Count a piece on its way out, so the trailers describe what was sent."""
+    totals["chunks"] += 1
+    totals["duration_ms"] += _wav_duration_ms(piece)
+    return piece
 
 
 _EXHAUSTED = object()
@@ -496,11 +522,25 @@ async def _stream_synthesis_chunks(
                     pieces = await anyio.to_thread.run_sync(
                         provider_strategy.synthesize_chunks_stream, synthesis_req
                     )
+                    # One piece is held back so the last one can be recognised:
+                    # only the end of a CHUNK says anything about whether the
+                    # generation finished. Every earlier piece ends mid-waveform
+                    # by construction — it is an arbitrary two-second slice.
+                    held: bytes | None = None
                     async for piece in _drain_in_thread(pieces):
-                        piece_wav = normalize_wav_rms(piece, target_db=target_db)
-                        totals["chunks"] += 1
-                        totals["duration_ms"] += _wav_duration_ms(piece_wav)
-                        yield piece_wav
+                        if held is not None:
+                            yield _account(normalize_wav_rms(held, target_db), totals)
+                        held = piece
+                    if held is not None:
+                        last = normalize_wav_rms(held, target_db)
+                        if tail_was_cut(last):
+                            logger.warning(
+                                "generation stopped mid-waveform | request_id=%s voice=%s",
+                                current_request_id(),
+                                voice_name,
+                            )
+                            last = soften_tail(last)
+                        yield _account(last, totals)
     finally:
         queue_sem.release()
         with suppress(OSError):
@@ -715,6 +755,11 @@ async def synthesize_core(
                 model_locks=request.app.state.model_locks,
                 tmp_path=owned_tmp_path,
                 totals=totals,
+                streaming_interval=(
+                    effective.streaming_interval
+                    if effective.streaming_interval is not None
+                    else _DEFAULT_STREAMING_INTERVAL
+                ),
             )
             return _TrailerStreamingResponse(
                 generator,
@@ -738,6 +783,16 @@ async def synthesize_core(
             normalize_wav_rms(chunk_wav, target_db=voice_config.target_db)
             for chunk_wav in chunk_wavs
         ]
+        # Only the very end of the passage says anything about whether the
+        # generation finished; a chunk boundary in the middle is a place the
+        # text was split, not a place the model stopped.
+        if normalized_chunks and tail_was_cut(normalized_chunks[-1]):
+            logger.warning(
+                "generation stopped mid-waveform | request_id=%s voice=%s",
+                current_request_id(),
+                voice_id,
+            )
+            normalized_chunks[-1] = soften_tail(normalized_chunks[-1])
         merged = _concat_wav_bytes(normalized_chunks)
         duration_ms = _wav_duration_ms(merged)
 
