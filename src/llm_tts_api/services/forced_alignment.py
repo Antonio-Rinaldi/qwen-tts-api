@@ -66,7 +66,7 @@ def _align_with_model(
 ) -> list[WordTiming]:
     try:
         model = _load(model_name)
-        audio = _mono(wav_bytes)
+        audio = _mono(wav_bytes, int(getattr(model, "sample_rate", 16000)))
         result = run_on_mlx_thread(lambda: model.generate(audio, text, language=language))
     except Exception:  # noqa: BLE001 - a refinement never fails its caller
         logger.warning("forced aligner unavailable | model=%s", model_name, exc_info=True)
@@ -131,10 +131,29 @@ def _load(model_name: str) -> Any:
     return _model_cache[model_name]
 
 
-def _mono(wav_bytes: bytes) -> np.ndarray:
-    audio, _ = sf.read(io.BytesIO(wav_bytes), dtype="float32", always_2d=False)
+def _mono(wav_bytes: bytes, target_rate: int) -> np.ndarray:
+    """Mono samples at the rate the model expects.
+
+    The resampling is not cosmetic. The model takes a bare array and assumes it
+    arrives at :attr:`sample_rate`, so audio at any other rate is timed against
+    the wrong clock — measured on 24 kHz synthesis: a 3.9 s clip came back with
+    its last word ending at 5.84 s, exactly the 24/16 ratio. Nothing about the
+    result looks wrong until it is compared with the audio's own duration.
+    """
+    audio, rate = sf.read(io.BytesIO(wav_bytes), dtype="float32", always_2d=False)
     array = np.asarray(audio)
-    return array.mean(axis=1) if array.ndim > 1 else array
+    if array.ndim > 1:
+        array = array.mean(axis=1)
+    if rate == target_rate or array.size == 0:
+        return array
+    # Linear interpolation: this is speech being fed to a model that will
+    # mel-spectrogram it, not audio anyone listens to, so the artefacts of a
+    # cheap resample are far below what the alignment can resolve.
+    count = max(1, int(round(array.size * target_rate / rate)))
+    source = np.linspace(0.0, array.size - 1, num=array.size, dtype=np.float64)
+    target = np.linspace(0.0, array.size - 1, num=count, dtype=np.float64)
+    resampled: np.ndarray = np.interp(target, source, array).astype(np.float32)
+    return resampled
 
 
 #: The aligner names languages in full; the transcriber wants a code.
